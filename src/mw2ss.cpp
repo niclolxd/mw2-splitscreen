@@ -1217,6 +1217,28 @@ struct Drawn { int time; float dir[2][3], pos[2][3]; bool valid[0x800]; float at
 Drawn g_drawn[64];
 int g_drawnLast = 0;
 bool two_players();
+void tell_jumps() {  // pictures in which a player's camera does not move as fast as they walk
+  static float was[2][3] = {};
+  static int timeWas = 0, lines = 0, n[2] = {}, bad[2] = {};
+  static DWORD next = 0;
+  const int time = at<int>(0x140422434), dt = time - timeWas;
+  if (g_shots <= 0 || !two_players() || time == timeWas) return;
+  timeWas = time;
+  for (int p = 0; p < 2; p++) {
+    const uintptr_t ps = server_ps(p);
+    const float *at_ = g_viewPos[p], *v = &mem<float>(ps, 0x28);
+    const float dx = at_[0] - was[p][0], dy = at_[1] - was[p][1], ex = v[0] * dt / 1000, ey = v[1] * dt / 1000;
+    const float off = sqrtf((dx - ex) * (dx - ex) + (dy - ey) * (dy - ey));
+    memcpy(was[p], at_, 12);
+    if (dt <= 0 || dt > 200 || mem<uint32_t>(ps, 0xc) & 0x80000) continue;
+    n[p]++;
+    if (off < 4 + dt * 0.08f) continue;
+    bad[p]++;
+    if (lines++ < 400) logf("JUMP player %d: moved %.1f %.1f in %d ms instead of %.1f %.1f; picture time %d, level %d, own time %d, error left %.1f", p + 1, dx, dy, dt, ex, ey, time,
+                            at<int>(0x140d96ec8), at<int>(kP1Ps), at<float>(0x14042d2e0));
+  }
+  if (int(GetTickCount() - next) > 0) next = GetTickCount() + 5000, logf("JUMPS in 5 s: player 1 %d of %d pictures, player 2 %d of %d", bad[0], n[0], bad[1], n[1]), n[0] = n[1] = bad[0] = bad[1] = 0;
+}
 void tell_remote() {  // the flight of a missile or drone a player steers, four times a second
   static DWORD next = 0;
   if (int(GetTickCount() - next) < 0 || !two_players()) return;
@@ -1338,6 +1360,7 @@ void input_frame() {  // in hook_frame, before the picture is made
 #ifdef MW2SS_TEST
   note_drawn();
   tell_remote();
+  tell_jumps();
   test_aim();
 #endif
   repair_strings();
@@ -1521,11 +1544,10 @@ template <class F> void each_string(F f) {
 // stayed when the server part had none left. Both parts run here: what is still different after a while is put right as the order
 // would have done it (0x1400c97e0). Player 1's client game is in place.
 void repair_strings() {
-  static DWORD since[0x46] = {};
+  static DWORD since[0xfa8] = {};
   if (!two_players()) return memset(since, 0, sizeof since), void();
-  int k = 0;
-  each_string([&](int n, uint32_t&, uint32_t) {
-    DWORD& t = since[k++];
+  for (int k = 0; k < 0xfa8; k++) [&](int n) {
+    DWORD& t = since[n];
     auto text = reinterpret_cast<const char* (*)(int)>(va(0x14021a370));
     uint16_t& mine = at<uint16_t>(0x1405d8d02 + uintptr_t(n) * 2);
     const uint16_t theirs = at<uint16_t>(0x1419b58f2 + uintptr_t(n) * 2);
@@ -1540,7 +1562,23 @@ void repair_strings() {
     reinterpret_cast<void (*)(unsigned)>(va(0x14021a8b0))(mine);
     mine = reinterpret_cast<uint16_t (*)(const char*, int, int)>(va(0x14021b2d0))(own, 0, 0x14);
     reinterpret_cast<void (*)(int, int)>(va(0x1400b4460))(0, n);
-  });
+  }(k);
+}
+// The orders of a server frame go to player 1's client in one piece, over the last one: when the game hangs for a moment and two server
+// frames follow each other, those of the first were lost (or read from the wrong text). Behind what is not read yet, instead.
+void hook_hand_over(int lc, int* fresh) {  // 0x140234a02; bytes, number of the last order, number before the first, texts, place of each
+  int &size = at<int>(0x14054784c), &last = at<int>(0x140547850), &read = at<int>(0x140547854);
+  if (!g_local || lc != 0 || read >= last || size <= 0 || fresh[2] != last || size + fresh[0] > 0x1000 || fresh[1] - read > 0x7f)
+    return reinterpret_cast<void (*)(int, int*)>(va(0x1400d5470))(lc, fresh);
+  if (fresh[1] == last) return;
+  memcpy(reinterpret_cast<char*>(va(0x140547858)) + size, fresh + 3, size_t(fresh[0]));
+  for (int i = last + 1; i <= fresh[1]; i++) at<int>(0x140548858 + uintptr_t(i & 0x7f) * 4) = fresh[0x403 + (i & 0x7f)] + size;
+#ifdef MW2SS_TEST
+  static int told = 0;
+  if (told++ < 200) logf("orders %d to %d were not read yet, %d to %d go behind them", read + 1, last, last + 1, fresh[1]);
+#endif
+  size += fresh[0];
+  last = fresh[1];
 }
 void p2_strings() {
   each_string([](int n, uint32_t& was, uint32_t is) {
@@ -2471,6 +2509,7 @@ bool install_player2() {
   for (const uintptr_t s : {0x14023f521ull, 0x14023f571ull}) put(s, 0x1402ad1a0, hook_loop_stop);
   put(0x14023f5c1, 0x1402ad1b0, hook_stream_stop);
 #endif
+  put(0x140234a02, 0x1400d5470, hook_hand_over);
   put(0x140233c55, 0x140232c30, hook_queue_one);
   put(0x140233c83, 0x140232c30, hook_queue_all);
   put(0x1402af58b, 0x140237ba0, hook_second_ear_volume);

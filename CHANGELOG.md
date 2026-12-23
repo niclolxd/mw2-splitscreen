@@ -3,7 +3,8 @@
 ## Unreleased
 
 - The Predator missile flies where player 2 looks. It flew a little beside the crosshair for the whole flight.
-- Changes of targets and objectives the game itself loses are put right: red boxes stayed around enemies after a Predator missile.
+- Orders of the game no longer get lost when it hangs for a moment. "Hold X to revive" could be missing, red boxes stayed around
+  enemies after a Predator missile, and some voices were silent.
 - Menus show the button of the controller instead of "ESC", and the end screen says which buttons to press.
 - Player 2's bullets go where the crosshair was when the trigger was pulled. The kick of the shot itself was added before, which sent
   every bullet of a Desert Eagle over the enemy's head.
