@@ -2276,6 +2276,10 @@ constexpr PoolPlace kPoolPlaces[] = {
     {0x14005f0e6, 0x4b8b94be, 0x20}, {0x140060618, 0x488b949e, 0x00}, {0x14006063e, 0x488b9c9e, 0x08}, {0x140064a5b, 0x44498dbd, 0x00},
     {0x140064dda, 0x488d3c8d, 0x00}, {0x140064f88, 0x4b8b9cb7, 0x20}, {0x140065008, 0x432b84b7, 0x00}, {0x140065019, 0x02498db7, 0x44},
     {0x14006511b, 0x0f10b4b7, 0x28}};
+// Six places add the number to the reference before it is multiplied by 4: 0x42980 / 4.
+constexpr uintptr_t kPoolSteps[] = {0x14005dfa4, 0x14005e2dd, 0x14005e3ac, 0x14005e5a8, 0x1400643d6, 0x1400648d2};
+// Two make a reference out of an address, with the part of the number that 16 bits x 4 can hold.
+constexpr uintptr_t kPoolShort[] = {0x1400041aa, 0x140004396};
 constexpr uintptr_t kPoolLimits[] = {0x140012cc0, 0x140017306, 0x1400531a7};  // cmp eax, 0x20000
 constexpr uint32_t kPoolSize = 0x40000;
 bool bigger_surface_pool() {  // in init(): all places fit, or nothing is changed
@@ -2286,6 +2290,10 @@ bool bigger_surface_pool() {  // in init(): all places fit, or nothing is change
     memcpy(&number, b, 4);
     if (before != p.before || number != 0x42980u + p.field) return logf("surface pool: other code at %llx", (unsigned long long)p.at), false;
   }
+  for (const uintptr_t at : kPoolSteps)
+    if (uint32_t number; memcpy(&number, reinterpret_cast<void*>(va(at)), 4), number != 0x42980 / 4) return logf("surface pool: other step at %llx", (unsigned long long)at), false;
+  for (const uintptr_t at : kPoolShort)
+    if (uint32_t number; memcpy(&number, reinterpret_cast<void*>(va(at)), 4), number != 0x2980) return logf("surface pool: other reference at %llx", (unsigned long long)at), false;
   static const uint8_t limit[5] = {0x3d, 0, 0, 2, 0};
   for (const uintptr_t at : kPoolLimits)
     if (memcmp(reinterpret_cast<void*>(va(at)), limit, 5)) return logf("surface pool: other limit at %llx", (unsigned long long)at), false;
@@ -2305,6 +2313,8 @@ bool bigger_surface_pool() {  // in init(): all places fit, or nothing is change
     FlushInstructionCache(GetCurrentProcess(), p, 4);
   };
   for (const PoolPlace& p : kPoolPlaces) write(p.at, base + p.field);
+  for (const uintptr_t at : kPoolSteps) write(at, base / 4);
+  for (const uintptr_t at : kPoolShort) write(at, base);
   for (const uintptr_t at : kPoolLimits) write(at + 1, kPoolSize);
   return true;
 }
@@ -2403,8 +2413,14 @@ void local_stop() {  // back at the menus
   for (BytePatch& b : g_guestPatches) set_patch(b, false);
   logf("local co-op ended");
 }
+#ifdef MW2SS_TEST
+bool g_god = false;  // "!god 1"
+#endif
 void hook_sv_frame(int msec) {  // also runs while the game waits for a guest to load
   if (g_local) {
+#ifdef MW2SS_TEST
+    for (int p = 0; p < 2 && g_god && two_players(); p++) mem<int>(server_ps(p), 0x14c) = mem<int>(va(kGentities) + uintptr_t(p) * 0x2a0, 0x164) = 100;
+#endif
     at<uint8_t>(0x140545834) = 1;  // player 2 has loaded
     at<int>(0x140545838) = reinterpret_cast<int (*)()>(va(0x140293dc0))();
     static DWORD since = 0;
@@ -2818,6 +2834,8 @@ void run_line(char* line) {
     for (int i = 0; i < at<int>(kHudMenus + 0x14c0); i++) logf("hud open %d %s", i, mem<const char*>(at<uintptr_t>(kHudMenus + 0x1440 + i * 8), 0));
   } else if (!strncmp(line, "!orders ", 8)) {
     g_logOrders = atoi(line + 8) != 0;
+  } else if (!strncmp(line, "!god ", 5)) {
+    g_god = atoi(line + 5);
   } else if (!strncmp(line, "!try ", 5)) {
     g_try = atoi(line + 5);
   } else if (!strncmp(line, "!key ", 5)) {  // !key 13: a key for the menus

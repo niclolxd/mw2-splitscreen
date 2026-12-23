@@ -51,3 +51,6 @@ in the lower half is the way to try first.
 - **All 25 so_* missions start, run and restart with two players** (tour of 2026-12-23, windowed 1080p). The arms of player 2's
   guns have to be set every picture (0x1400c5880); an error in player 2's half is cleaned up (`p2_put_back`).
 - Builds: `sh build.sh` (normal), `sh build.sh test` (! commands, build/test).
+- Room for two halves: the surface pool of moving models lies in own memory (37 places with its number: as it is, divided by 4, and
+  cut to 16 bits as 0x2980), light places 3072 standing / 1024 moving while two play. `!limits` then reports nothing.
+- End screen (coop_eog_summary) opens for player 1 over both halves; one update of the sounds per picture.
