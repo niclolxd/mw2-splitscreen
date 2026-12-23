@@ -42,6 +42,8 @@ static std::string read_file(const std::wstring& p) {
   char b[4096];
   DWORD n = 0;
   while (ReadFile(f, b, sizeof b, &n, nullptr) && n) s.append(b, n);
+  LARGE_INTEGER size{};
+  if (!GetFileSizeEx(f, &size) || size.QuadPart != LONGLONG(s.size())) s.clear();  // all or nothing: it may be written back
   CloseHandle(f);
   return s;
 }
@@ -63,11 +65,16 @@ static std::wstring quoted(const std::wstring& a) {  // as the C runtime takes i
 }
 
 // Settings from another screen: when the screen cannot show their resolution, the game falls back to 640x480 and keeps that.
-static bool screen_has(DWORD w, DWORD h) {
-  DEVMODEW m{};
-  m.dmSize = sizeof m;
-  for (DWORD i = 0; EnumDisplaySettingsW(nullptr, i, &m); i++)
-    if (m.dmPelsWidth == w && m.dmPelsHeight == h) return true;
+static bool screen_has(DWORD w, DWORD h) {  // any of the screens: the game may be set to another one (r_monitor)
+  DISPLAY_DEVICEW d{};
+  d.cb = sizeof d;
+  for (DWORD k = 0; EnumDisplayDevicesW(nullptr, k, &d, 0); k++) {
+    if (!(d.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)) continue;
+    DEVMODEW m{};
+    m.dmSize = sizeof m;
+    for (DWORD i = 0; EnumDisplaySettingsW(d.DeviceName, i, &m); i++)
+      if (m.dmPelsWidth == w && m.dmPelsHeight == h) return true;
+  }
   return false;
 }
 static void fix_resolution(const std::wstring& game) {
@@ -94,18 +101,29 @@ static void fix_resolution(const std::wstring& game) {
   HANDLE f = CreateFileW(fresh.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
   if (f == INVALID_HANDLE_VALUE) return;
   DWORD n = 0;
-  const bool ok = WriteFile(f, s.data(), DWORD(s.size()), &n, nullptr) && n == s.size();
+  const bool ok = WriteFile(f, s.data(), DWORD(s.size()), &n, nullptr) && n == s.size() && FlushFileBuffers(f);
   CloseHandle(f);
   if (!ok || !MoveFileExW(fresh.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) DeleteFileW(fresh.c_str());
 }
 
 // "Set Optimal Settings?" comes up on a new graphics card, in a window no controller can answer. No keeps the settings.
+// Its title is in the language of the game: from the game's localization.txt. The same question comes after an update of the game.
+static std::string g_titles[2] = {"Set Optimal Settings?", "Recommended Settings Updated"};
+static void read_titles(const std::wstring& game) {
+  const std::string s = read_file(game + L"localization.txt");
+  static const char* const keys[2] = {"WIN_COMPUTER_CHANGE_TITLE", "WIN_CONFIGURE_UPDATED_TITLE"};
+  for (int i = 0; i < 2; i++) {
+    const size_t k = s.find(keys[i]), a = k == std::string::npos ? k : s.find('"', k), b = a == std::string::npos ? a : s.find('"', a + 1);
+    if (b != std::string::npos && b > a + 1 && b - a < 80) g_titles[i] = s.substr(a + 1, b - a - 1);
+  }
+}
 static BOOL CALLBACK say_no(HWND h, LPARAM pid) {
   DWORD p = 0;
-  wchar_t kind[16], title[80];
+  wchar_t kind[16];
+  char title[80];
   GetWindowThreadProcessId(h, &p);
   if (p != DWORD(pid) || !GetClassNameW(h, kind, 16) || wcscmp(kind, L"#32770")) return TRUE;
-  if (GetWindowTextW(h, title, 80) && wcsstr(title, L"Optimal Settings")) PostMessageW(h, WM_COMMAND, IDNO, 0);
+  if (GetWindowTextA(h, title, 80) && (title == g_titles[0] || title == g_titles[1])) PostMessageW(h, WM_COMMAND, IDNO, 0);
   return TRUE;
 }
 
@@ -150,6 +168,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   }
   WaitForInputIdle(pi.hProcess, 15000);
   Sleep(1500);
+  read_titles(game);
   const bool ok = inject(pi.hProcess, here + L"mw2ss.dll");
   const DWORD why = GetLastError();
   if (!idWas.empty() && read_file(id) != idWas) {

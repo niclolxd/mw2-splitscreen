@@ -1,5 +1,17 @@
 # Changes
 
+## Unreleased
+
+- Pistols: quick shots count even when the trigger is not let all the way up. Some were lost before, for both players.
+- Player 2 turns as slowly as player 1 with the zoom of the AC-130, on mounted guns, when stunned and when down.
+- Player 2 sees the objectives while holding BACK (PlayStation: Create), like player 1.
+- The mouse arrow hides in the menus when player 1 uses a controller; a thin black line divides the two halves.
+- A PlayStation controller next to an Xbox one could drop out in the middle of a mission, because the mod took both for the same one.
+- Closing a menu no longer makes player 2 crouch or jump. Their menu no longer jumps to "quit" when opened while walking.
+- The pause menu no longer opens by itself in a solo mission after a round of split screen.
+- The lobby works again after a mission that failed to load; rare crash while the game starts; garbled button pictures in 4K.
+- The launcher checks all screens for the resolution and answers the questions about settings in every language.
+
 ## v0.1.4 (2026-12-23)
 
 - Settings from another screen no longer start the game in 640x480: the launcher then takes the resolution of the desktop.
