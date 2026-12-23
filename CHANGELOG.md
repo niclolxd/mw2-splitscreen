@@ -2,10 +2,11 @@
 
 ## Unreleased
 
+- The pictures of the d-pad are no longer cut off at the bottom.
 - With a controller, tapping reloads and holding revives or uses something. Next to a downed partner reloading was impossible.
 - The Predator missile flies where player 2 looks. It flew a little beside the crosshair for the whole flight.
-- The server part of the game could take player 1 for someone far away while player 2's half was drawn. It then ignored player 1's steps
-  (they were pulled back again and again) and dropped orders to them: no "Hold X to revive", no pistol when down, no music, red boxes
+- The game works ahead for its server part while it draws. In player 2's half it then took player 1 for someone far away, ignored the
+  steps and buttons of both players for up to seconds (they were pulled back, missiles did not obey) and dropped orders: no "Hold X to revive", no pistol when down, no music, red boxes
   that stayed after a Predator missile.
 - When one player is down or dazed, the sound is no longer muffled for the other one as well.
 - Menus show the button of the controller instead of "ESC", and the end screen says which buttons to press.

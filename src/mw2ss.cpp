@@ -1875,6 +1875,12 @@ template <class F> void with_roles(const char* what, F f) {
   f();
   if (got) LeaveCriticalSection(&g_roles);
 }
+// The game makes a part of the next server step in the middle of every picture, in the time that is left. In player 2's half that part
+// would see the roles the wrong way round, and it can be most of the step. Player 1's half has done it already.
+uint64_t hook_server_ahead() {  // 0x140233de0, called by the picture of the match
+  if (g_inP2) return 0;
+  return reinterpret_cast<uint64_t (*)()>(va(0x140233de0))();
+}
 template <uintptr_t kFn> void hook_server_step() {  // 0x1402349a0 hands the orders over: only to those who sit here
 #ifdef MW2SS_TEST
   static int told = 0;
@@ -2023,6 +2029,30 @@ void hud_place(float scale) {
   for (const int i : {4, 5, 0xa, 0xb, 0xc, 0xd, 0x12, 0x13, 0x14, 0x15}) p[i] /= scale;
   const float left = (w - 640.f * p[0]) / 2;
   p[0x1a] = left > 0 ? left : 0;
+}
+// The d-pad lies far below the middle: with larger texts in half the height its lower part was outside the picture. Up by what is missing.
+float g_dpadUp = 0;
+float dpad_missing(const float* rect) {  // x, y, w, h, then the alignments as bytes: 2 middle, 3 bottom
+  const int from = reinterpret_cast<const uint8_t*>(rect)[0x11];
+  const float room = from == 2 ? 240.f / g_hudScale - 6 : from == 3 ? 0.f : 480.f / g_hudScale - 6;
+#ifdef MW2SS_TEST
+  static int told = 0;
+  if (told++ < 3) logf("DPAD: %.0f %.0f, %.0f x %.0f, from %d %d", rect[0], rect[1], rect[2], rect[3], reinterpret_cast<const uint8_t*>(rect)[0x10], from);
+#endif
+  return fmaxf(0, rect[1] + rect[3] - room);
+}
+void hook_dpad(int lc, float* rect, void* rgba, void* material) {  // 0x1400af7fd
+  float r[5];
+  memcpy(r, rect, sizeof r);
+  g_dpadUp = g_split ? dpad_missing(rect) : 0;
+  r[1] -= g_dpadUp;
+  reinterpret_cast<void (*)(int, float*, void*, void*)>(va(0x14008ba40))(lc, r, rgba, material);
+}
+void hook_dpad_slot(int lc, float* rect, float x, float y, uint64_t slot, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
+  float r[5];
+  memcpy(r, rect, sizeof r);
+  if (g_split) r[1] -= g_dpadUp;
+  reinterpret_cast<void (*)(int, float*, float, float, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t)>(va(0x14008b5a0))(lc, r, x, y, slot, a, b, c, d, e);
 }
 void hook_draw_hud(int lc) {
   static uintptr_t show = 0;  // the menus of the HUD ask for this setting by its name
@@ -2571,6 +2601,9 @@ bool install_player2() {
   for (const uintptr_t s : {0x140233408ull, 0x140233595ull, 0x140233eb4ull, 0x1402343f0ull}) put(s, 0x140234400, hook_server_step<0x140234400>);
   for (const uintptr_t s : {0x1400b7353ull, 0x1400b7e6eull, 0x1400b7eb0ull, 0x1400c1337ull}) put(s, 0x14023d050, hook_channel_volumes);
   for (const uintptr_t s : {0x140230f77ull, 0x1402343b3ull}) put(s, 0x1402349a0, hook_server_step<0x1402349a0>);
+  put(0x1400af7fd, 0x14008ba40, hook_dpad);
+  for (const uintptr_t s : {0x1400af864ull}) put(s, 0x14008b5a0, hook_dpad_slot);
+  for (const uintptr_t s : {0x1400bcc5aull}) put(s, 0x140233de0, hook_server_ahead);
   put(0x140234a02, 0x1400d5470, hook_hand_over);
   put(0x140233c55, 0x140232c30, hook_queue_one);
   put(0x140233c83, 0x140232c30, hook_queue_all);
