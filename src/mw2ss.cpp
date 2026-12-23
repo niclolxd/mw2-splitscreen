@@ -2035,6 +2035,26 @@ int hook_key_text(int lc, const char* binding, char* out, int size) {  // calls 
   snprintf(out, size_t(size), "%s", button_mark(name, pad.slot == 4));
   return 1;
 }
+// With a controller a tap reloads and holding takes a gun from the ground, as on the consoles. On PC the hold time is 0.
+void hook_use(uintptr_t ent) {  // 0x14015c52d, server part
+  auto use = reinterpret_cast<void (*)(uintptr_t)>(va(0x1401abe10));
+  const uintptr_t player = (ent - va(kGentities)) / 0x2a0, dvar = at<uintptr_t>(0x140d9c050), client = mem<uintptr_t>(ent, 0x108);
+  if (player > 1 || !dvar || !client || !g_pads[player].on) return use(ent);
+  const int target = mem<uint16_t>(client, 0xae04);  // number + 1
+  const bool gun = target && mem<uint8_t>(va(kGentities) + uintptr_t(target - 1) * 0x2a0, 0) == 2;  // something lying on the ground (3: a grenade)
+  int& hold = mem<int>(dvar, 0x10);
+  const int was = hold;
+  if (gun) hold = 250;
+  use(ent);
+  hold = was;
+}
+const char* hook_pickup_text(const char* key) {  // calls of 0x14024ead0 in the prompt
+  const char* s = reinterpret_cast<const char* (*)(const char*)>(va(0x14024ead0))(key);
+  if (!s || !g_pads[g_inP2 ? 1 : 0].on || (strcmp(key, "PLATFORM_PICKUPNEWWEAPON") && strcmp(key, "PLATFORM_SWAPWEAPONS")) || _strnicmp(s, "press ", 6)) return s;
+  static char out[512];
+  snprintf(out, sizeof out, "%s %s", s[1] == 'R' ? "HOLD" : "Hold", s + 6);
+  return out;
+}
 bool install_player2() {
   bool ok = true;
   auto put = [&](uintptr_t site, uintptr_t was, auto* hook) { ok = patch_call(site, was, reinterpret_cast<void*>(hook)) && ok; };
@@ -2056,6 +2076,8 @@ bool install_player2() {
   for (const uintptr_t s : {0x1400ac4efull, 0x1400ac551ull, 0x1400ac586ull, 0x1400ac5d6ull, 0x1400accf1ull, 0x1400acd11ull, 0x1400acd31ull,
                             0x1400ae651ull, 0x1400ae986ull, 0x1400aef30ull})
     put(s, 0x14025b980, hook_key_text);
+  put(0x14015c52d, 0x1401abe10, hook_use);
+  for (const uintptr_t s : {0x1400ac515ull, 0x1400ac535ull, 0x1400ac56aull}) put(s, 0x14024ead0, hook_pickup_text);
   put(0x140006356, 0x140093ac0, hook_draw_hud);
   put(0x140233c55, 0x140232c30, hook_queue_one);
   put(0x140233c83, 0x140232c30, hook_queue_all);
@@ -2313,6 +2335,19 @@ void lobby_reset() {
   g_lobby.ready[0] = false;
   g_lobby.bothSince = 0;
 }
+// Where the rows of the panel were drawn, in parts of the picture: for the mouse.
+struct { float x0, x1, y0[LR_COUNT], y1[LR_COUNT]; } g_lobbyPlace = {};
+int lobby_row_at_mouse() {
+  POINT p;
+  RECT c;
+  const HWND w = GetForegroundWindow();
+  if (!GetCursorPos(&p) || !ScreenToClient(w, &p) || !GetClientRect(w, &c) || c.right < 1 || c.bottom < 1) return -1;
+  const float x = float(p.x) / float(c.right), y = float(p.y) / float(c.bottom);
+  if (x < g_lobbyPlace.x0 || x > g_lobbyPlace.x1) return -1;
+  for (int i = 0; i < LR_COUNT; i++)
+    if (lobby_row_used(i) && y >= g_lobbyPlace.y0[i] && y < g_lobbyPlace.y1[i]) return i;
+  return -1;
+}
 bool lobby_catches(int key, int down) {  // player 1's keys at the menus; true: the game's menus do not get it
   Lobby& l = g_lobby;
   const uintptr_t top = top_menu();
@@ -2335,6 +2370,19 @@ bool lobby_catches(int key, int down) {  // player 1's keys at the menus; true: 
     return false;  // the button does what "SOLO PLAY" does
   }
   if (!lobby_page()) return false;
+  if (key == 200 && l.chosen)
+    if (const int row = lobby_row_at_mouse(); row >= 0) {
+      if (!down) return true;
+      l.row = row;
+      if (row == LR_READY) {
+        l.ready[0] = !l.ready[0];
+      } else {
+        if (row == LR_SKILL) l.skill = l.skill % 3 + 1;
+        if (row == LR_ROLE) l.role2 = !l.role2;
+        l.ready[0] = l.ready[1] = false;
+      }
+      return true;
+    }
   if (key == 200 && down && l.chosen) {  // a click: choose another one, or a button at the bottom
     lobby_reset();
     if (!press) return false;
@@ -2490,6 +2538,9 @@ void lobby_draw() {  // on the right, below the picture of the mission
       if (!lobby_row_used(i)) continue;
       const bool on = i == l.row;
       box(x0, y, w0, 28, on ? bar : head);
+      const float W = float(screen_w()), H = float(screen_h());
+      g_lobbyPlace.x0 = (left + x0 * k) / W, g_lobbyPlace.x1 = (left + (x0 + w0) * k) / W;
+      g_lobbyPlace.y0[i] = y * k / H, g_lobbyPlace.y1[i] = (y + 30) * k / H;
       if (i == LR_READY) snprintf(s, sizeof s, "%s", l.ready[0] ? "WAITING FOR PLAYER 2" : "READY UP");
       if (i == LR_SKILL) snprintf(s, sizeof s, "< %s >", skills[l.skill]);
       if (i == LR_ROLE) snprintf(s, sizeof s, "< PLAYER %d >", l.role2 ? 2 : 1);
