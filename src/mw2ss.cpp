@@ -1336,6 +1336,12 @@ bool p2_wants(const char* t, bool all) {
   // give_achievement, gamesave*, openvictoryscreen (one screen, player 1's progress).
   return false;
 }
+int g_endPopup = -1;  // number of the menu the mission ended with (order "popupopen N" to player 1); -1 none
+DWORD g_endPopupAt = 0;
+const char* end_popup() {  // its name once the mission is over; "" else (other menus are ordered the same way)
+  const char* name = g_endPopup < 0 || g_endPopup > 31 ? nullptr : reinterpret_cast<const char* (*)(int)>(va(0x1400ca1e0))(0xec7 + g_endPopup);
+  return name && !strncmp(name, "coop_eog_summary", 16) ? name : "";
+}
 void take_order(uintptr_t client, const char* text, bool all) {
   static char ear[128] = "";
   static int earAt = -1;
@@ -1349,6 +1355,7 @@ void take_order(uintptr_t client, const char* text, bool all) {
     else g_p2Hud = all ? -1 : on;
     return;
   }
+  if (!two && order_is(text, "popupopen")) g_endPopup = atoi(text + 10), g_endPopupAt = GetTickCount(), logf("menu ordered for player 1: %s", text);
   if (!two) {
     if (!all && order_is(text, "ls")) snprintf(ear, sizeof ear, "%s", text), earAt = now;
     return;
@@ -1595,6 +1602,15 @@ void hook_after_halves() {  // 0x1400d5934: from here on things are drawn over t
   settings_draw();
 }
 
+// The game updates the sounds while it builds a view, and then stops every loop that was not asked for since the last time. With two
+// views that was twice a picture: a loop only one half asks for (effects, what a hurt player hears) was stopped by the other and
+// began again, over and over. Now once, after both halves.
+bool g_halves = false, g_soundsDue = false;
+void hook_sound_update() {  // calls of 0x1400d5190
+  if (g_halves) g_soundsDue = true;
+  else reinterpret_cast<void (*)()>(va(0x1400d5190))();
+}
+
 // The whole match frame. Replaces hook_active_frame.
 void hook_active_frame(int lc, int a, int b) {  // 0x1400d58fa
   auto frame = reinterpret_cast<void (*)(int, int, int)>(va(0x1400bca00));
@@ -1606,6 +1622,8 @@ void hook_active_frame(int lc, int a, int b) {  // 0x1400d58fa
     return frame(lc, a, b);
   }
   if (!g_cg2) p2_begin();
+  g_halves = true;
+  g_soundsDue = false;
   // Player 2's shots are played from their own state below, not from the body as well.
   at<int>(0x140441070 + 0x1a8 + 0x194) = at<int>(0x140441070 + 0x1a8 + 0x170);
   frame(lc, a, b);
@@ -1646,6 +1664,11 @@ void hook_active_frame(int lc, int a, int b) {  // 0x1400d58fa
   reinterpret_cast<void (*)(uintptr_t)>(va(0x1400301e0))(va(0x140030930));
 
   p2_put_back();
+  g_halves = false;
+  if (g_soundsDue || at<int>(0x14410fc80)) {  // the game's own mark for "still to do": it would be a second time
+    at<int>(0x14410fc80) = 0;
+    hook_sound_update();
+  }
   // Skeletons are kept relative to the eye they were made for: the next one to ask (aim assist) makes them anew.
   reinterpret_cast<void (*)()>(va(0x1400d4a10))();
 }
@@ -1994,7 +2017,7 @@ void settings_save() {
   fprintf(f, "hud_size %d\n", int(g_hudScale * 100 + 0.5f));
   fclose(f);
 }
-bool pause_menu_up() { return g_split && at<int>(0x140533cb8) == 6 && (at<uint32_t>(0x140533cb0) & 0x10); }
+bool pause_menu_up() { return g_split && !*end_popup() && at<int>(0x140533cb8) == 6 && (at<uint32_t>(0x140533cb0) & 0x10); }
 void settings_input() {  // once per picture; these buttons do nothing in the game's menus
   static WORD was[2] = {};
   bool changed = false;
@@ -2077,6 +2100,33 @@ void hook_key_in_text(int lc, const char* binding, char* out, int size) {  // 0x
   if (!name) return reinterpret_cast<void (*)(int, const char*, char*, int)>(va(0x14025a910))(lc, binding, out, size);
   snprintf(out, size_t(size), "%s", button_mark(name, pad.slot == 4));
 }
+#ifdef MW2SS_TEST
+// "!sounds N": the next N sounds that begin, and loops stopped because nobody asked for them any more.
+int g_sounds = 0;
+uint32_t hook_sound_start(uintptr_t alias, uintptr_t alias2, float mix, float volume, float pitch, uint32_t ent, float* place, uint32_t* handle, uint32_t from, char main, float rate, uint32_t how, int depth) {
+  const uint32_t r = reinterpret_cast<uint32_t (*)(uintptr_t, uintptr_t, float, float, float, uint32_t, float*, uint32_t*, uint32_t, char, float, uint32_t, int)>(va(0x14023a9b0))(
+      alias, alias2, mix, volume, pitch, ent, place, handle, from, main, rate, how, depth);
+  if (g_sounds > 0 && alias && r != 0 && r != 0xffffffffu) {  // 0: a loop that goes on
+    g_sounds--;
+    logf("sound %s%s, entity %d, %s half, handle %x", mem<const char*>(alias, 0), mem<uint8_t>(alias, 0x50) & 1 ? " (loop)" : "", int(ent), g_inP2 ? "lower" : "upper", r);
+  }
+  return r;
+}
+void loop_stopped(int channel) {
+  if (g_sounds <= 0) return;
+  const uintptr_t alias = at<uintptr_t>(0x141a2a588 + uintptr_t(channel) * 0xd0);
+  g_sounds--;
+  logf("  loop stopped on channel %d: %s, entity %d", channel, alias ? mem<const char*>(alias, 0) : "-", at<int>(0x141a2a504 + uintptr_t(channel) * 0xd0));
+}
+void hook_loop_stop(int channel) {
+  loop_stopped(channel);
+  reinterpret_cast<void (*)(int)>(va(0x1402ad1a0))(channel);
+}
+void hook_stream_stop(int channel) {  // 0x14023f5c1
+  loop_stopped(channel);
+  reinterpret_cast<void (*)(int)>(va(0x1402ad1b0))(channel);
+}
+#endif
 bool install_player2() {
   bool ok = true;
   auto put = [&](uintptr_t site, uintptr_t was, auto* hook) { ok = patch_call(site, was, reinterpret_cast<void*>(hook)) && ok; };
@@ -2102,6 +2152,12 @@ bool install_player2() {
   put(0x14025bdce, 0x14025a910, hook_key_in_text);
   for (const uintptr_t s : {0x1400ac515ull, 0x1400ac535ull, 0x1400ac56aull}) put(s, 0x14024ead0, hook_pickup_text);
   put(0x140006356, 0x140093ac0, hook_draw_hud);
+  for (const uintptr_t s : {0x14000634bull, 0x140011a8eull, 0x140011b89ull}) put(s, 0x1400d5190, hook_sound_update);
+#ifdef MW2SS_TEST
+  for (const uintptr_t s : {0x14023a0f5ull, 0x14023a1beull, 0x14023a286ull, 0x14023a316ull, 0x14023a5aeull, 0x14023a765ull, 0x14023a8d6ull, 0x14023a936ull, 0x14023a99aull}) put(s, 0x14023a9b0, hook_sound_start);
+  for (const uintptr_t s : {0x14023f521ull, 0x14023f571ull}) put(s, 0x1402ad1a0, hook_loop_stop);
+  put(0x14023f5c1, 0x1402ad1b0, hook_stream_stop);
+#endif
   put(0x140233c55, 0x140232c30, hook_queue_one);
   put(0x140233c83, 0x140232c30, hook_queue_all);
   put(0x1402af58b, 0x140237ba0, hook_second_ear_volume);
@@ -2177,6 +2233,7 @@ void bigger_batch_buffers(int only) {  // at the menus, where nothing is drawn f
 // on. The gun has to go before the game throws all its objects away, and the view angles have to be taken from the new spawn.
 void p2_new_round() {
   p2_forget();
+  g_endPopup = -1;
   EnterCriticalSection(&g_p2.lock);
   g_p2.n = g_p2.nKeys = 0;
   g_p2.last = P2Input{};
@@ -2538,7 +2595,40 @@ bool lobby_catches(int key, int down) {  // player 1's keys at the menus; true: 
   if (key == 0x1b) lobby_reset();
   return true;
 }
+// The end of a mission ("coop_eog_summary"): try again or quit. "Back" closes it for good, and both players are left in a dead
+// match without any menu. It has no way back: that key is ignored there, and should the menu be gone all the same it is opened again.
+bool end_screen_up() {
+  return *end_popup() && !strncmp(menu_name(top_menu()), "coop_eog_summary", 16);  // the notes over it (new stars) close by themselves
+}
+void end_screen_frame() {  // once per picture
+  if (g_endPopup < 0) return;
+  const DWORD now = GetTickCount();
+  if (!g_local || at<int>(0x140533cb8) != 6) {
+    if (at<int>(0x140533cb8) <= 1) g_endPopup = -1;
+    g_endPopupAt = now;
+    return;
+  }
+  const char* name = end_popup();
+  if (!*name) return;
+  static int told = 0;
+  if (at<int>(0x141a3ab00 + 0x14c0) > 0 && at<uint32_t>(0x140533cb0) & 0x10) {  // some menu is open
+    g_endPopupAt = now;
+    return;
+  }
+  if (now - g_endPopupAt < 800) return;  // also the time "try again" and "quit" need
+  g_endPopupAt = now;
+  const bool known = reinterpret_cast<uintptr_t (*)(uintptr_t, const char*)>(va(0x140259d30))(va(0x141a3ab00), name) != 0;
+  if (!known && !int(reinterpret_cast<uint64_t (*)(uint64_t, const char*, int)>(va(0x14024aea0))(0, name, 7))) {
+    logf("end screen %s does not exist", name);
+    g_endPopup = -1;
+    return;
+  }
+  const int state = at<int>(0x141a49dc4);
+  const uint64_t done = reinterpret_cast<uint64_t (*)(int, const char*, char)>(va(0x14024d410))(0, name, 1);
+  if (told++ < 10) logf("end screen %s opened again: %d (menu %s, state %d)", name, int(done & 0xffffffff), known ? "known" : "was not loaded", state);
+}
 void hook_menu_key(int lc, int key, int down) {  // calls of 0x14024c540
+  if (key == 0x1b && at<int>(0x140533cb8) == 6 && end_screen_up()) return;
   if (at<int>(0x140533cb8) <= 1 && lobby_catches(key, down)) return;
   reinterpret_cast<void (*)(int, int, int)>(va(0x14024c540))(lc, key, down);
 }
@@ -2711,6 +2801,8 @@ void run_line(char* line) {
   } else if (!strncmp(line, "!only ", 6)) {  // "!only 2": a single controller is player 2's, "!only 1": player 1's
     g_p1Keyboard = atoi(line + 6) == 2;
     g_pads[0].slot = g_pads[1].slot = -1;
+  } else if (!strncmp(line, "!sounds ", 8)) {
+    g_sounds = atoi(line + 8);
   } else if (!strncmp(line, "!shots ", 7)) {
     g_shots = atoi(line + 7);
   } else if (!strncmp(line, "!aim ", 5)) {  // !aim PLAYER MS
@@ -2752,7 +2844,9 @@ void run_line(char* line) {
 #endif
 void hook_frame() {  // 0x1400d5b5f: once per frame, before it is drawn
   p2_put_back();
+  g_halves = false;  // an error jumps out of the picture
   g_pass = 0;
+  end_screen_frame();
   static DWORD last = 0;
   if (GetTickCount() - last > 100) {
     last = GetTickCount();
