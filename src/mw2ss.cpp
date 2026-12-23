@@ -1099,13 +1099,14 @@ void p2_cycle(uintptr_t ps, bool withAmmo) {  // 0x1400c6a10 for player 1
     if (w && w != cur && weapon_type(w) == want && (!withAmmo || p2_ammo(ps, w))) return p2_take(w);
   }
 }
+bool p2_switch_waits();
 void p2_weapon(uintptr_t ps, uint32_t& buttons) {  // once per picture
   const DWORD t = GetTickCount();
   const int cur = mem<int>(ps, 0x2b4), state = mem<int>(ps, 0x1f8);
   if (weapon_type(cur) == 0) g_p2.back = cur;
   const DWORD since = t - g_p2.switched;
   // Empty hands (reviving, a laptop) are not a choice: the gun from before comes back, not the next one in the list.
-  const bool lost = !p2_has(ps, g_p2.sel) && since > 1000;
+  const bool lost = !p2_has(ps, g_p2.sel) && since > 1000 && !p2_switch_waits();
   if (cur ? (cur == g_p2.sel && since > 300) || since > 6000 || lost : lost) g_p2.sel = cur ? cur : p2_has(ps, g_p2.back) ? g_p2.back : 0;
   const uint32_t pmf = mem<uint32_t>(ps, 0xc), wf = mem<uint32_t>(ps, 0x2bc), ef = mem<uint32_t>(ps, 0xac);
   const bool dead = mem<int>(ps, 4) >= 6;
@@ -1473,11 +1474,13 @@ void swap_own() {
   }
 }
 
+void orders_due();
 // After 0x140234540 (jmp at 0x140234a44): the server frame is over, the game copies player 1's state for the client.
 void hook_build_snapshot() {
   reinterpret_cast<void (*)()>(va(0x140234540))();
   if (!two_players()) return;
   memcpy(g_ps2, reinterpret_cast<void*>(server_ps(1)), kPsSize);
+  orders_due();
   static int armsWas[2] = {-1, -1}, gunWas[2] = {-1, -1};
   for (int p = 0; p < 2; p++)
     if (const int arms = mem<int>(server_ps(p), 0x104), gun = mem<int>(server_ps(p), 0x2b4); arms != armsWas[p] || gun != gunWas[p])
@@ -1491,8 +1494,12 @@ bool g_logOrders = false;  // "!orders 1"
 struct P2Order { bool all; char text[1024]; };
 P2Order g_orders[64];
 int g_orderCount = 0;
+// The server part works ahead while the picture is made. Its orders reach player 1 together with the state of that step (0x1402349a0);
+// taken at once by player 2 they came before it: "change the weapon" with the old state played the sound of putting the laptop away.
+int g_ordersDue = 0;  // the first of g_orders, whose step player 2 has got
 int g_p2Hud = -1;         // hud_drawHUD ordered for player 2 alone; -1 as the setting says
 bool g_p1HudOwn = false;  // the setting was ordered for player 1 alone
+void orders_due() { g_ordersDue = g_orderCount; }
 bool order_is(const char* text, const char* word) {
   const size_t n = strlen(word);
   return !strncmp(text, word, n) && (!text[n] || text[n] == ' ');
@@ -1628,9 +1635,15 @@ void p2_strings() {
     reinterpret_cast<void (*)(int, int)>(va(0x1400b4460))(0, n);
   });
 }
+bool p2_switch_waits() {  // a weapon ordered, but not told yet: nothing to choose by ourselves
+  for (int i = 0; i < g_orderCount; i++)
+    if (order_is(g_orders[i].text, "sw")) return true;
+  return false;
+}
 void run_p2_commands() {  // player 2's client game is in place
   p2_strings();
-  for (int i = 0; i < g_orderCount; i++) {
+  const int due = g_ordersDue < g_orderCount ? g_ordersDue : g_orderCount;
+  for (int i = 0; i < due; i++) {
     const char* c = g_orders[i].text;
     if (order_is(c, "sw")) {  // the weapon goes into player 2's commands, as well
       EnterCriticalSection(&g_p2.lock);
@@ -1642,7 +1655,9 @@ void run_p2_commands() {  // player 2's client game is in place
     reinterpret_cast<void (*)(int)>(va(0x1400b4890))(0);
     reinterpret_cast<void (*)()>(va(0x1401ef000))();
   }
-  g_orderCount = 0;
+  if (due < g_orderCount) memmove(g_orders, g_orders + due, size_t(g_orderCount - due) * sizeof g_orders[0]);
+  g_orderCount -= due;
+  g_ordersDue = 0;
 }
 
 bool p2_sees_remote() {  // player 2's copy is not in place
@@ -1732,7 +1747,7 @@ void p2_forget() {  // before 0x1400a92b0 (call at 0x1400ca79d) and on a new map
     swap_own();
   }
   g_cg2 = g_ps2New = false;
-  g_orderCount = 0;
+  g_orderCount = g_ordersDue = 0;
   g_p2Hud = -1;
   g_p1HudOwn = false;
   second_ear_off();
@@ -1964,7 +1979,7 @@ void hook_event(uintptr_t ent, int event, int value) {  // server part
 // and a radius and are for both; without a radius it is the boost of the player who steers.
 struct Shake { int start; float strength, length, radius, rest[5]; };
 static_assert(sizeof(Shake) == 0x24);
-Shake g_shakesWas[4], g_p2Shake{};
+Shake g_shakesWas[4], g_shakesP2[4], g_p2Shake{};
 void p2_boost(int time) {  // before player 2's picture
   Shake* const s = &at<Shake>(0x1403efcf0);
   memcpy(g_shakesWas, s, sizeof g_shakesWas);
@@ -1987,9 +2002,83 @@ void p2_boost(int time) {  // before player 2's picture
 }
 void p2_boost_end(int time) {
   const Shake* const s = &at<Shake>(0x1403efcf0);
-  for (int i = 0; i < 4; i++)  // an explosion on player 2's riot shield (0x1400c35e0) begins in their half: it goes on in the next pictures
-    if (s[i].start == time && s[i].radius == 0 && s[i].length > 0) g_p2Shake = s[i];
+  for (int i = 0; i < 4; i++) {  // something on player 2's riot shield (0x1400c35a0, 0x1400c35e0, 0x1400c1cd0) begins in their half: it goes on in the next pictures
+    bool known = s[i].start != time || s[i].length <= 0;  // those have a radius, too (100), like an explosion of the same time
+    for (const Shake& k : g_shakesP2) known = known || !memcmp(&s[i], &k, 16);  // start, strength, length, radius
+    if (!known) g_p2Shake = s[i];
+  }
   memcpy(reinterpret_cast<void*>(va(0x1403efcf0)), g_shakesWas, sizeof g_shakesWas);
+}
+// Who an event is for. The events of soldiers, guns and bullets are looked at once, in player 1's half, and there only as player 1:
+// what is meant for player 2 alone is kept until their half.
+uintptr_t g_p2Gun = 0;  // the mounted gun player 2 stands at
+int g_p2GunSeen = 0;    // number of its events looked at so far
+uintptr_t g_p2Hits[8];  // bullets that hit player 2's shield
+int g_p2HitCount = 0;
+struct Bullet { float from[3], to[3]; };
+Bullet g_bullets[32];
+int g_bulletCount = 0;
+void gun_events(int lc, uintptr_t cent) { reinterpret_cast<void (*)(int, uintptr_t)>(va(0x14009f840))(lc, cent); }
+void p2_gun_keep() {  // before player 1's half: it would play the gun as somebody else's
+  g_p2Gun = 0;
+  const int ent = mem<int>(reinterpret_cast<uintptr_t>(g_ps2), 0x16c);
+  if (!(mem<uint32_t>(reinterpret_cast<uintptr_t>(g_ps2), 0xac) & 0xc00) || ent < 2 || ent >= 0x7fe) return;
+  const uintptr_t cent = va(0x140441070) + uintptr_t(ent) * 0x1a8;
+  if (!(mem<uint8_t>(cent, 0x18c) & 1) || mem<uint8_t>(cent, 0xe0) != 8 || !mem<uint8_t>(cent, 0x157) || mem<uint16_t>(cent, 0x160) != 1) return;
+  g_p2Gun = cent;
+  g_p2GunSeen = mem<int>(cent, 0x194);
+  mem<int>(cent, 0x194) = mem<int>(cent, 0x170);
+}
+void hook_own_gun(int ent) {  // 0x1400bccb2: the mounted gun of the player whose half it is; for player 1 the game plays its events next
+  reinterpret_cast<void (*)(int)>(va(0x14009c960))(ent);
+  if (!g_inP2 || !g_p2Gun || g_p2Gun != va(0x140441070) + uintptr_t(ent) * 0x1a8) return;
+  mem<int>(g_p2Gun, 0x194) = g_p2GunSeen;
+  gun_events(0, g_p2Gun);
+  g_p2Gun = 0;
+}
+void hook_client_event(int lc, uintptr_t cent, int event, uint8_t own) {  // calls of 0x14009f9a0
+  auto play = reinterpret_cast<void (*)(int, uintptr_t, int, uint8_t)>(va(0x14009f9a0));
+  if (g_split && event == 0x4f) {  // an effect for some players only: "%08x" and more. There is one world of effects for both halves
+    const char* text = reinterpret_cast<const char* (*)(int)>(va(0x1400ca1e0))(mem<int>(cent, 0xe8) + 0xdb7);
+    unsigned who = 0;
+    int& me = at<int>(0x140422540);
+    if (text && sscanf(text, "%8x", &who) == 1 && (me == 0 || me == 1) && !(who >> me & 1) && (who >> (me ^ 1) & 1)) {
+      const int was = me;
+      me ^= 1;
+      play(lc, cent, event, own);
+      me = was;
+      return;
+    }
+  }
+  if (g_split && !g_inP2 && event == 0x39 && mem<uint16_t>(cent, 0x162) == 1 && g_p2HitCount < 8) g_p2Hits[g_p2HitCount++] = cent;
+  play(lc, cent, event, own);
+}
+void hook_bullet_path(int lc, int shooter, int weapon, const float* from, const float* to, int surface, int event) {  // calls of 0x1400c2410
+  if (g_split && !g_inP2 && g_bulletCount < 32) {
+    Bullet& b = g_bullets[g_bulletCount++];
+    memcpy(b.from, from, 12);
+    memcpy(b.to, to, 12);
+  }
+  reinterpret_cast<void (*)(int, int, int, const float*, const float*, int, int)>(va(0x1400c2410))(lc, shooter, weapon, from, to, surface, event);
+}
+void p2_other_events() {  // in player 2's half, after the events of their own state
+  for (int i = 0; i < g_p2HitCount; i++) reinterpret_cast<void (*)(int, uintptr_t, int, uint8_t)>(va(0x14009f9a0))(0, g_p2Hits[i], 0x39, 0);
+  const float* eye = &at<float>(0x14042d310);
+  for (int i = 0; i < g_bulletCount; i++) {  // whizzing past the head, as 0x1400c2410 does it for player 1
+    const Bullet& b = g_bullets[i];
+    float d[3] = {b.to[0] - b.from[0], b.to[1] - b.from[1], b.to[2] - b.from[2]};
+    const float len = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (len < 128) continue;
+    for (float& v : d) v /= len;
+    const float along = (eye[0] - b.from[0]) * d[0] + (eye[1] - b.from[1]) * d[1] + (eye[2] - b.from[2]) * d[2];
+    if (along < 64 || along + 64 > len) continue;
+    float at_[3], off = 0;
+    for (int k = 0; k < 3; k++) at_[k] = b.from[k] + d[k] * along, off += (at_[k] - eye[k]) * (at_[k] - eye[k]);
+    if (off > 140.f * 140.f) continue;
+    for (int k = 0; k < 3; k++) at_[k] -= d[k] * 16;
+    reinterpret_cast<uint32_t (*)(int, const float*, uintptr_t)>(va(0x1400a6e60))(0x7fe, at_, at<uintptr_t>(0x140405ff8));
+  }
+  g_p2HitCount = g_bulletCount = 0;
 }
 // Each player's own view angle: cg_fov while their half is made. Missions that set another angle themselves keep it.
 struct OwnFov {
@@ -2029,6 +2118,8 @@ void hook_active_frame(int lc, int a, int b) {  // 0x1400d58fa
   g_soundsDue = false;
   // Player 2's shots are played from their own state below, not from the body as well.
   at<int>(0x140441070 + 0x1a8 + 0x194) = at<int>(0x140441070 + 0x1a8 + 0x170);
+  p2_gun_keep();  // nor those of a mounted gun
+  g_p2HitCount = g_bulletCount = 0;
   {
     const OwnFov own(0);
     frame(lc, a, b);
@@ -2064,6 +2155,7 @@ void hook_active_frame(int lc, int a, int b) {  // 0x1400d58fa
   at<float>(0x140533d08) = at<float>(0x140533d0c) = 0;  // player 1's limits; written again (0x1400c99a0) only while player 2 is stunned
   p2_snapshot(time, step, between, snaps);
   p2_boost(time);
+  memcpy(g_shakesP2, reinterpret_cast<void*>(va(0x1403efcf0)), sizeof g_shakesP2);
   {
     const OwnFov own(1);
     frame(0, 0, 0);
@@ -2181,7 +2273,10 @@ void hook_dpad(int lc, float* rect, void* rgba, void* material) {  // 0x1400af7f
 }
 // As on the consoles: a cross, and what each direction brings around it. The PC game has only a row of pictures, for the number keys.
 void hook_dpad_slot(int lc, float* rect, float x, float y, uint64_t slot, uint64_t rgba, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
-  constexpr float kX = 222, kY = -37, kPic = 23, kArm = 10;  // the middle of the cross, from the middle of the bottom edge
+  constexpr float kY = -37, kPic = 23, kArm = 10;  // the middle of the cross, from the middle of the bottom edge
+  // on narrow screens (4:3, 5:4) further left: the rounds of the magazine begin 135 units from the right and take up to 160 pixels
+  const float* const p = &at<float>(0x1405e0c60);
+  const float kX = fminf(222, (p[0x18] - p[8] / 2 - 160) / p[0] - 135 - kArm - 1 - kPic);
   const int n = int(slot & 3);  // up, down, left, right
   float r[5];
   memcpy(r, rect, sizeof r);
@@ -2220,6 +2315,28 @@ void hook_draw_hud(int lc) {
   if (show) mem<uint8_t>(show, 0x10) = was;
   if (g_split) reinterpret_cast<void (*)()>(va(0x1400db060))();  // the whole screen again: the game's own call
 }
+// Texts of the missions. The column of letters at the right edge of the AC-130 picture has 12 lines, of which 10 fit in a half: it ends
+// at the last empty line before the edge, which is the shorter column the consoles show. A text above the upper edge (title of the
+// Predator, cut from hud_size 132 on) moves down to it.
+void hook_hud_text(int lc, char* text, const int* elem, float* layout) {  // 0x1400a3ed1, 0x1400a3f2f
+  float &top = layout[1];
+  const float line = layout[0x89], end = float(at<int>(0x140548c00)) / 2;
+  if (g_split && line > 0) {
+    if (top < 0) top = 0;
+    char *gap = nullptr, *last = nullptr;
+    float bottom = top + line;
+    for (char* c = text; *c; c++) {
+      if (*c != '\n') continue;
+      if (c[1] == '\n') gap = c;
+      if ((bottom += line) > end) {
+        if (gap || last) *(gap ? gap : last) = 0;
+        break;
+      }
+      last = c;
+    }
+  }
+  reinterpret_cast<void (*)(int, char*, const int*, float*)>(va(0x1400a39c0))(lc, text, elem, layout);
+}
 // Crosshair with the scope (480 units high: exactly the half), and the grenade arrows around it.
 template <uintptr_t Fn> void hook_hud_centre(int lc) {
   if (g_split) hud_place(1.f);
@@ -2246,6 +2363,7 @@ void hook_bodies(int lc) {  // 0x1400bcc9c
   if (g_inP2 && said++ < 3)
     for (int i = 0; i < 2; i++) logf("body %d: %.0f %.0f %.0f flags %x eflags %x", i, at<float>(0x140441088 + i * 0x1a8), at<float>(0x14044108c + i * 0x1a8), at<float>(0x140441090 + i * 0x1a8), at<uint32_t>(0x1404411fc + i * 0x1a8), at<uint32_t>(0x14044115c + i * 0x1a8));
 #endif
+  if (g_inP2) p2_other_events();
   if (g_try & (g_inP2 ? 1 : 2)) return;
   reinterpret_cast<void (*)(int)>(va(0x1400b0680))(lc);
 }
@@ -2746,6 +2864,9 @@ bool install_player2() {
   put(0x140234a44, 0x140234540, hook_build_snapshot);
   put(0x1400bcc9c, 0x1400b0680, hook_bodies);
   put(0x1400bcc40, 0x1400030d0, hook_own_things);
+  put(0x1400bccb2, 0x14009c960, hook_own_gun);
+  for (const uintptr_t s : {0x14009f8fdull, 0x14009f98aull, 0x1400b0ef6ull, 0x1400b0f59ull}) put(s, 0x14009f9a0, hook_client_event);
+  for (const uintptr_t s : {0x1400c1ca7ull, 0x1400c23fcull}) put(s, 0x1400c2410, hook_bullet_path);
   put(0x1400ca79d, 0x1400a92b0, hook_cg_shutdown);
   put(0x1400bcc7b, 0x1400cf800, hook_once<0x1400cf800>);  // builds player 1's next command
   put(0x1400bcae5, 0x14011f3d0, hook_once<0x14011f3d0>);  // time of the effects
@@ -2795,6 +2916,8 @@ bool install_player2() {
   put(0x140094026, 0x140258df0, hook_hud_menus);
   put(0x1400d590f, 0x14024d540, hook_menu);
   put(0x1400d5934, 0x14000e900, hook_after_halves);
+  put(0x1400a3ed1, 0x1400a39c0, hook_hud_text);
+  put(0x1400a3f2f, 0x1400a39c0, hook_hud_text);
   put(0x140093f71, 0x140098e30, hook_hud_centre<0x140098e30>);
   put(0x140093f78, 0x140098280, hook_hud_centre<0x140098280>);
   put(0x1402551a3, 0x1400cb4f0, hook_messages);
@@ -3680,6 +3803,7 @@ DWORD WINAPI init(void*) {
   g_base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
   GetModuleFileNameA(g_self, g_dir, sizeof g_dir);
   if (char* s = strrchr(g_dir, '\\')) s[1] = 0;
+  if (GetFileAttributesA(g_dir) == INVALID_FILE_ATTRIBUTES) g_dir[0] = 0;  // letters this Windows cannot write so: the game runs in its folder anyway
   char path[MAX_PATH + 20];
   snprintf(path, sizeof path, "%smw2ss.log", g_dir);
   g_log = fopen(path, "w");

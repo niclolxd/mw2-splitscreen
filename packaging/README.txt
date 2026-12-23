@@ -34,12 +34,13 @@ CONTROLS (both players)
 
 SETTINGS
 mw2ss.cfg in the game folder (made the first time): sensitivity, inverted look, aim assist and field of view for each player, and the size
-of the texts on screen. Open it with a text editor while the game is closed.
+of the texts on screen. All but the last are in the pause menu, too (START). Open the file with a text editor while the game is closed.
 
 FILES
   mw2ss.exe    launcher: starts the game and loads the mod
   mw2ss.dll    the split-screen mod
   mw2ss.cfg    settings, mw2ss.log  what happened (send this when something goes wrong)
 Uninstall: run the setup again and choose Uninstall, or delete these files.
+If you set the launch option in Steam, clear it, too: the game does not start with it any more.
 
 Not made by or connected with Activision or Infinity Ward. No game files are included.

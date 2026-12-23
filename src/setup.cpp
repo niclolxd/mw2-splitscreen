@@ -70,23 +70,38 @@ static std::wstring find_game() {
   return L"";
 }
 
-static bool game_running() {
+static bool game_running() {  // or the launcher: its file cannot be replaced while it runs
   HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
   PROCESSENTRY32W e{};
   e.dwSize = sizeof e;
   bool on = false;
-  for (BOOL ok = Process32FirstW(s, &e); ok && !on; ok = Process32NextW(s, &e)) on = !_wcsicmp(e.szExeFile, L"iw4sp.exe");
+  for (BOOL ok = Process32FirstW(s, &e); ok && !on; ok = Process32NextW(s, &e)) on = !_wcsicmp(e.szExeFile, L"iw4sp.exe") || !_wcsicmp(e.szExeFile, L"mw2ss.exe");
   CloseHandle(s);
   return on;
 }
 
-static bool write_file(const std::wstring& path, const void* data, DWORD size) {
-  HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (f == INVALID_HANDLE_VALUE) return false;
-  DWORD wrote = 0;
-  const bool ok = WriteFile(f, data, size, &wrote, nullptr) && wrote == size;
+// 0 or the Windows error. The old file stays until the new one is complete.
+static DWORD write_file(const std::wstring& path, const void* data, DWORD size) {
+  const std::wstring fresh = path + L".new";
+  HANDLE f = CreateFileW(fresh.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (f == INVALID_HANDLE_VALUE) return GetLastError();
+  DWORD wrote = 0, e = 0;
+  if (!WriteFile(f, data, size, &wrote, nullptr)) e = GetLastError();
+  else if (wrote != size) e = ERROR_WRITE_FAULT;
   CloseHandle(f);
-  return ok;
+  if (!e && !MoveFileExW(fresh.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) e = GetLastError();
+  if (e) DeleteFileW(fresh.c_str());
+  return e;
+}
+static std::string installed_list(const std::wstring& dir) {  // "" when the mod was copied by hand
+  std::string list;
+  HANDLE f = CreateFileW((dir + L"\\" + kList).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+  if (f == INVALID_HANDLE_VALUE) return list;
+  char b[1024];
+  DWORD got = 0;
+  if (ReadFile(f, b, sizeof b, &got, nullptr)) list.assign(b, got);
+  CloseHandle(f);
+  return list;
 }
 
 static DWORD install(const std::wstring& dir) {  // 0 or the Windows error
@@ -96,12 +111,11 @@ static DWORD install(const std::wstring& dir) {  // 0 or the Windows error
     HRSRC r = FindResourceW(nullptr, MAKEINTRESOURCEW(file.id), RT_RCDATA);
     HGLOBAL g = r ? LoadResource(nullptr, r) : nullptr;
     if (!g) return ERROR_RESOURCE_DATA_NOT_FOUND;
-    if (!write_file(to, LockResource(g), SizeofResource(nullptr, r))) return GetLastError() ? GetLastError() : ERROR_WRITE_FAULT;
+    if (const DWORD e = write_file(to, LockResource(g), SizeofResource(nullptr, r))) return e;
     for (const wchar_t* c = file.name; *c; c++) list += char(*c);
     list += "\r\n";
   }
-  if (!write_file(dir + L"\\" + kList, list.data(), DWORD(list.size()))) return GetLastError();
-  return 0;
+  return write_file(dir + L"\\" + kList, list.data(), DWORD(list.size()));
 }
 
 static std::wstring shortcut_path() {
@@ -124,17 +138,8 @@ static void make_shortcut(const std::wstring& dir) {
 }
 
 static DWORD uninstall(const std::wstring& dir) {
-  std::string list;
-  HANDLE f = CreateFileW((dir + L"\\" + kList).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-  if (f != INVALID_HANDLE_VALUE) {
-    list.resize(GetFileSize(f, nullptr));
-    DWORD got = 0;
-    ReadFile(f, list.data(), DWORD(list.size()), &got, nullptr);
-    list.resize(got);
-    CloseHandle(f);
-  } else {
-    list = "mw2ss.exe mw2ss.dll";  // copied by hand
-  }
+  std::string list = installed_list(dir);
+  if (list.empty()) list = "mw2ss.exe mw2ss.dll";  // copied by hand
   for (const File& file : kFiles) {  // only names this setup knows, whatever the list says
     std::string name;
     for (const wchar_t* c = file.name; *c; c++) name += char(*c);
@@ -175,6 +180,7 @@ static std::wstring pick_folder() {
     wchar_t* p = nullptr;
     if (item->GetDisplayName(SIGDN_FILESYSPATH, &p) == S_OK) {
       out = p;
+      if (!out.empty() && out.back() == L'\\') out.pop_back();  // a whole drive
       CoTaskMemFree(p);
     }
     item->Release();
@@ -208,6 +214,7 @@ static std::wstring error_text(DWORD e) {
 }
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+  SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);  // nothing from the folder of downloads, above all not as administrator
   int argc = 0;
   wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   if (argc == 3 && (!wcscmp(argv[1], L"/install") || !wcscmp(argv[1], L"/uninstall"))) {
@@ -220,7 +227,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   std::wstring dir = find_game();
   BOOL shortcut = TRUE;
   for (;;) {
-    const bool have = is_game(dir), old = have && exists(dir + L"\\mw2ss.dll");
+    const bool have = is_game(dir), old = have && (exists(dir + L"\\mw2ss.dll") || exists(dir + L"\\mw2ss.exe") || exists(dir + L"\\" + kList));  // a virus scanner may have taken one
     std::vector<TASKDIALOG_BUTTON> b;
     if (have) b.push_back({10, old ? L"Update\nInstall this version over the one that is there" : L"Install\nPuts the mod into the game's folder"});
     b.push_back({11, have ? L"Choose another folder" : L"Choose the game's folder"});
@@ -252,7 +259,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     if (hit == 12) {
       DeleteFileW(shortcut_path().c_str());
-      ask(L"Uninstalled", L"The mod is gone. Start the game with Steam as before.", {}, nullptr, nullptr, TD_INFORMATION_ICON);
+      ask(L"Uninstalled", L"The mod is gone. Start the game with Steam as before.\n\nDid you put mw2ss.exe into the game's launch options in Steam? Then clear them, or the game does not start any more.", {}, nullptr, nullptr, TD_INFORMATION_ICON);
       return 0;
     }
     if (shortcut) make_shortcut(dir);

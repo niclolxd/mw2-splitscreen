@@ -152,10 +152,22 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     MessageBoxW(nullptr, L"iw4sp.exe is not in this folder.\n\nPut mw2ss.exe and mw2ss.dll into the folder of Modern Warfare 2 (Steam: right-click the game, Manage, Browse local files).", L"MW2 split-screen", MB_ICONERROR);
     return 1;
   }
+  if (GetFileAttributesW((here + L"mw2ss.dll").c_str()) == INVALID_FILE_ATTRIBUTES) {
+    MessageBoxW(nullptr, L"mw2ss.dll is missing beside mw2ss.exe. If a virus scanner took it away, allow it there and install the mod again.", L"MW2 split-screen", MB_ICONERROR);
+    return 1;
+  }
+  for (int i = 0; game_running(); i++) {  // just closed, it needs a moment to go
+    if (i == 20) {
+      MessageBoxW(nullptr, L"Modern Warfare 2 is already running. Close it first, then start it with mw2ss.exe.", L"MW2 split-screen", MB_ICONERROR);
+      return 1;
+    }
+    Sleep(250);
+  }
   // The game deletes this file as it starts. Other programs in the folder (IW4x) keep their number in it: put it back.
   const std::string idWas = read_file(id);
   // Left behind when the game did not close by itself: it then asks about "safe mode" in a window no controller can answer.
-  if (!game_running()) DeleteFileW((game + L"__iw4sp").c_str()), fix_resolution(game);
+  DeleteFileW((game + L"__iw4sp").c_str());
+  fix_resolution(game);
   // Started outside Steam the game asks Steam to start it again, without the mod, unless its number is here.
   SetEnvironmentVariableW(L"SteamAppId", L"10180");
   SetEnvironmentVariableW(L"SteamGameId", L"10180");
@@ -171,12 +183,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   read_titles(game);
   const bool ok = inject(pi.hProcess, here + L"mw2ss.dll");
   const DWORD why = GetLastError();
-  if (!idWas.empty() && read_file(id) != idWas) {
+  auto put_back = [&] {
+    if (idWas.empty() || read_file(id) == idWas) return;
     HANDLE f = CreateFileW(id.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
     DWORD n;
     if (f != INVALID_HANDLE_VALUE) WriteFile(f, idWas.data(), DWORD(idWas.size()), &n, nullptr), CloseHandle(f);
-  }
+  };
+  put_back();
   for (int i = 0; ok && i < 40 && WaitForSingleObject(pi.hProcess, 500) == WAIT_TIMEOUT; i++) EnumWindows(say_no, LPARAM(pi.dwProcessId));
+  put_back();  // a slow start may have deleted it only now
   if (!ok) {
     if (WaitForSingleObject(pi.hProcess, 0) != WAIT_TIMEOUT) {
       MessageBoxW(nullptr, L"The game closed before the mod could load. Is Steam running?", L"MW2 split-screen", MB_ICONERROR);
