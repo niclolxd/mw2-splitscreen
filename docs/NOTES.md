@@ -32,3 +32,8 @@ in the lower half is the way to try first.
   bad pointer, also when 0x1400bca00 runs once per half and the renderer's frame (0x14000c840) begins only once.
 - **With `sm_enable 0` (no shadows) two views work without a crash**: the lower half shows a full 3D view with its own camera
   and its own HUD (map, texts). The upper half stays black, only its HUD is there. The crash belongs to the shadow lists.
+- **Two complete views, one above the other** (still `sm_enable 0`). What it took:
+  - 0x14005c620 prepares only the last view: called for each (sites 0x14004539c, 0x1400456ee).
+  - every view clears the whole picture: the second keeps the colours (clear 0x140051070, sites 0x14005ba12 and 0x14005c484).
+- Open: with *different* cameras the upper half lacks part of the buildings and ground; probably the list of what is visible
+  is kept once and overwritten by the second view. Then the shadows, then a real second player.

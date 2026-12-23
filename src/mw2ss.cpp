@@ -124,6 +124,24 @@ void hook_active_frame(int lc, int a, int b) {
   g_pass = 0;
 }
 
+// The drawing part prepares only the view with the last number, although it shows them all: the console version prepared one
+// per player. All of them, in order.
+int g_preparing = 0;
+void hook_prepare_view(uintptr_t last) {  // calls of 0x14005c620
+  auto prepare = reinterpret_cast<void (*)(uintptr_t)>(va(0x14005c620));
+  const uintptr_t frame = at<uintptr_t>(0x144358f58);
+  const uintptr_t views = *reinterpret_cast<uintptr_t*>(frame + 0x41a38);
+  const uint32_t count = *reinterpret_cast<uint32_t*>(frame + 0x41a34);
+  if (count < 2 || count > 4) return prepare(last);
+  for (g_preparing = 0; g_preparing < int(count); g_preparing++) prepare(views + uintptr_t(g_preparing) * 0x13a0);
+  g_preparing = 0;
+}
+// Each view begins by clearing the picture, all of it: the second would wipe the first. It clears only the depth.
+void hook_clear(uintptr_t device, uint8_t what, float* colour, uint32_t depth, uint8_t stencil) {
+  if (g_preparing) what &= ~1;  // D3DCLEAR_TARGET
+  reinterpret_cast<void (*)(uintptr_t, uint8_t, float*, uint32_t, uint8_t)>(va(0x140051070))(device, what, colour, depth, stencil);
+}
+
 // ---- frame hook and test commands ----
 void run_line(char* line) {
   logf("command: %s", line);
@@ -168,6 +186,10 @@ DWORD WINAPI init(void*) {
   logf("frame hook: %s", patch_call(0x1400d5b5f, 0x1400d5890, reinterpret_cast<void*>(hook_frame)) ? "ok" : "FAILED");
   logf("frame of the match: %s", patch_call(0x1400d58fa, 0x1400bca00, reinterpret_cast<void*>(hook_active_frame)) ? "ok" : "FAILED");
   logf("begin of the frame: %s", patch_call(0x1400bcc6a, 0x14000c840, reinterpret_cast<void*>(hook_begin_frame)) ? "ok" : "FAILED");
+  for (const uintptr_t site : {0x14004539c, 0x1400456ee})
+    logf("views prepared: %s", patch_call(site, 0x14005c620, reinterpret_cast<void*>(hook_prepare_view)) ? "ok" : "FAILED");
+  for (const uintptr_t site : {0x14005ba12, 0x14005c484})
+    logf("clear of a view: %s", patch_call(site, 0x140051070, reinterpret_cast<void*>(hook_clear)) ? "ok" : "FAILED");
   logf("view hook: %s", patch_call(0x140094257, 0x1400ca4b0, reinterpret_cast<void*>(hook_scene)) ? "ok" : "FAILED");
   return 0;
 }
