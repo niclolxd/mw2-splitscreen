@@ -1,7 +1,9 @@
 # Changes
 
-## Unreleased
+## v0.1.3 (2026-12-23)
 
+- Player 2 has their own pause menu in the lower half, like in the MW3 mod: look sensitivity, invert, aim assist, restart, quit.
+  It pauses the game for both players.
 - The controller settings show only in the pause menu itself, no longer over the options and the question before quitting.
 
 ## v0.1.2 (2026-12-23)

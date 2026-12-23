@@ -509,7 +509,14 @@ uintptr_t p2_ps() {  // real address, 0 while there is no player 2
   const uintptr_t ps = at<uintptr_t>(kGentities + 0x2a0 + 0x108);
   return ps && mem<int>(ps, 0xaca4) == 2 ? ps : 0;
 }
-bool menu_has_input() { return at<uint32_t>(0x140533cb0) & 0x11; }  // 0x10 a menu, 1 the console
+bool game_menu_input() { return at<uint32_t>(0x140533cb0) & 0x11; }  // 0x10 a menu, 1 the console
+// Player 2's own pause menu, in the lower half. It pauses the game for both.
+enum { M_RESUME, M_SENS, M_INVERT, M_ASSIST, M_RESTART, M_QUIT, M_COUNT };
+struct P2Menu {
+  bool open = false, confirm = false;  // confirm: restart or quit chosen, waiting for A (yes) or B (no)
+  int item = 0, stick = 0;             // stick: the last direction, so that one push is one step
+} g_p2Menu;
+bool menu_has_input() { return game_menu_input() || g_p2Menu.open; }
 uintptr_t weapon_def(int w) { return at<uintptr_t>(0x1403ee320 + uintptr_t(uint32_t(w)) * 8); }  // +0x60 type: 0 gun, 3 launcher under a gun
 uintptr_t weapon_variant(int w) { return at<uintptr_t>(0x1403edce0 + uintptr_t(uint32_t(w)) * 8); }  // +0x28 view angle aimed, +0x58 its launcher
 float dvar_float(uintptr_t holder) { return at<uintptr_t>(holder) ? mem<float>(at<uintptr_t>(holder), 0x10) : 0.f; }
@@ -753,7 +760,7 @@ void p1_buttons() {  // once per picture, before the game builds the command
       {X_R3, 3}, {X_RB, 5}, {X_LB, 7}, {X_L3, 9}, {X_X, 11}, {X_UP, 15}, {X_DOWN, 17}, {X_LEFT, 19}, {X_RIGHT, 21}, {X_B, 23}, {X_A, 25}, {X_BACK, 61}};
   static WORD down = 0;  // told to the game
   static bool fire = false, aim = false, menuWas = false;
-  const bool menu = menu_has_input(), match = at<int>(0x140533cb8) == 6, play = match && !menu;
+  const bool menu = game_menu_input(), match = at<int>(0x140533cb8) == 6, play = match && !menu && !g_p2Menu.open;
   static bool playWas = false;
   if (play && !playWas) game_key(2, 1100), game_key(14, 1101), game_key(10, 1003);  // released while the match was loading: fire, aim, sprint
   playWas = play;
@@ -796,8 +803,8 @@ void p1_buttons() {  // once per picture, before the game builds the command
       if (had[k] && !g_pads[k].on) lost = true, logf("player %d's controller is gone: pause", k + 1);
       had[k] = g_local && g_pads[k].on;
     }
-    if ((p.pressed & X_START) || (g_local && (g_pads[1].pressed & X_START)) || lost) menu_key(0x1b);
-    if (p.pressed & X_Y) game_key(64, 1102);  // weapnext
+    if ((p.pressed & X_START) || lost) menu_key(0x1b);
+    if (play && (p.pressed & X_Y)) game_key(64, 1102);  // weapnext
   }
   menuWas = menu;
 }
@@ -1216,12 +1223,15 @@ void test_aim() {  // looks at the nearest soldier
 #endif
 void settings_input();
 void settings_draw();
+void p2_menu_frame();
+void p2_menu_draw();
 void input_frame() {  // in hook_frame, before the picture is made
   pads_poll();
   settings_input();
 #ifdef MW2SS_TEST
   test_aim();
 #endif
+  p2_menu_frame();
   p1_buttons();
   p2_frame();
 }
@@ -1597,7 +1607,7 @@ void hook_menu(int lc) {  // 0x1400d590f: would go into the list of the lower ha
 }
 void hook_after_halves() {  // 0x1400d5934: from here on things are drawn over the whole screen
   reinterpret_cast<void (*)()>(va(0x14000e900))();
-  if (!g_menuLate) return;
+  if (!g_menuLate) return p2_menu_draw();
   g_menuLate = false;
   reinterpret_cast<void (*)()>(va(0x1400dad10))();  // the layout of the match, as for the game's own call
   reinterpret_cast<void (*)()>(va(0x1400db060))();
@@ -2047,6 +2057,83 @@ void settings_input() {  // once per picture; these buttons do nothing in the ga
     if (down & X_X) p.invert = !p.invert, changed = true;
   }
   if (changed) settings_save();
+}
+void set_paused(int on) { reinterpret_cast<void (*)(const char*, int)>(va(0x14026e080))("cl_paused", on); }
+void p2_menu_close() {
+  if (!g_p2Menu.open) return;
+  g_p2Menu.open = false;
+  g_pads[1].held |= g_pads[1].now.buttons;  // the closing button does nothing in the match
+  if (!game_menu_input()) set_paused(0);     // else player 1's menu has paused the game by now
+  settings_save();
+  logf("player 2's menu closed");
+}
+void p2_menu_input(Pad& p) {
+  const int dir = p.now.ly < -18000 ? 1 : p.now.ly > 18000 ? 2 : p.now.lx > 18000 ? 3 : p.now.lx < -18000 ? 4 : 0;
+  const bool step = dir != g_p2Menu.stick;
+  g_p2Menu.stick = dir;
+  const int dy = (p.pressed & X_DOWN) || (step && dir == 1) ? 1 : (p.pressed & X_UP) || (step && dir == 2) ? -1 : 0;
+  const int dx = (p.pressed & X_RIGHT) || (step && dir == 3) ? 1 : (p.pressed & X_LEFT) || (step && dir == 4) ? -1 : 0;
+  const bool a = p.pressed & X_A;
+  if (p.pressed & X_START) return p2_menu_close();
+  if (g_p2Menu.confirm) {
+    if (p.pressed & X_B) g_p2Menu.confirm = false;
+    else if (a) {
+      const bool quit = g_p2Menu.item == M_QUIT;
+      p2_menu_close();
+      reinterpret_cast<void (*)(int, int, const char*)>(va(0x1401ef150))(0, 0, quit ? "disconnect" : "fast_restart");
+    }
+    return;
+  }
+  if (p.pressed & X_B) return p2_menu_close();
+  g_p2Menu.item = (g_p2Menu.item + dy + M_COUNT) % M_COUNT;
+  switch (g_p2Menu.item) {
+    case M_RESUME: if (a) p2_menu_close(); break;
+    case M_SENS: if (p.sens + dx >= 1 && p.sens + dx <= 10) p.sens += dx; break;
+    case M_INVERT: if (a || dx) p.invert = !p.invert; break;
+    case M_ASSIST: if (a || dx) p.assist = !p.assist; break;
+    default: if (a) g_p2Menu.confirm = true; break;
+  }
+}
+void p2_menu_frame() {
+  Pad& p = g_pads[1];
+  const bool can = g_local && g_split && at<int>(0x140533cb8) == 6 && !game_menu_input() && !*end_popup();
+  if (g_p2Menu.open) {
+    if (!can) return p2_menu_close();
+    set_paused(1);
+    p2_menu_input(p);
+  } else if (can && p.on && (p.pressed & X_START)) {
+    g_p2Menu = P2Menu{};
+    g_p2Menu.open = true;
+    set_paused(1);
+    logf("player 2's menu opened");
+  }
+}
+void p2_menu_draw() {  // looks like the one of the MW3 mod
+  if (!g_p2Menu.open) return;
+  const float W = float(at<int>(0x140548bfc)), H = float(at<int>(0x140548c00)), y0 = H / 2, k = H / 720.f;
+  const float dim[4] = {0, 0, 0, 0.6f}, white[4] = {1, 1, 1, 1}, grey[4] = {0.65f, 0.65f, 0.65f, 1};
+  const float bar[4] = {1, 1, 1, 0.16f}, hint[4] = {0.8f, 0.8f, 0.8f, 0.8f};
+  const Pad& p = g_pads[1];
+  ui_rect(0, y0, W, H - y0, dim);
+  const float x = W * 0.34f, w = W * 0.32f;
+  ui_text("PLAYER 2 - PAUSED", x, y0 + 62 * k, 0.55f * k, white);
+  static const char* const names[M_COUNT] = {"RESUME", "LOOK SENSITIVITY", "INVERT LOOK", "AIM ASSIST", "RESTART MISSION", "QUIT MISSION"};
+  for (int i = 0; i < M_COUNT; i++) {
+    const float y = y0 + (100 + 36 * i) * k;
+    const bool sel = i == g_p2Menu.item;
+    if (sel) ui_rect(x - 10 * k, y - 27 * k, w + 20 * k, 36 * k, bar);
+    ui_text(sel && g_p2Menu.confirm ? (i == M_QUIT ? "QUIT FOR BOTH PLAYERS?" : "RESTART FOR BOTH PLAYERS?") : names[i], x, y, 0.38f * k, sel ? white : grey);
+    char v[16] = "";
+    if (i == M_SENS) snprintf(v, sizeof v, "%d", p.sens);
+    if (i == M_INVERT) snprintf(v, sizeof v, "%s", p.invert ? "ON" : "OFF");
+    if (i == M_ASSIST) snprintf(v, sizeof v, "%s", p.assist ? "ON" : "OFF");
+    if (v[0]) ui_text(v, x + w - 50 * k, y, 0.38f * k, sel ? white : grey);
+  }
+  const bool ps = p.slot == 4;
+  char h[80];
+  snprintf(h, sizeof h, g_p2Menu.confirm ? "%s YES    %s NO" : "%s SELECT    %s BACK", button_mark("A", ps), button_mark("B", ps));
+  ui_text(h, x, H - 32 * k, 0.28f * k, hint);
+  ui_text("PLAYER 2 PAUSED THE GAME", x, y0 - 24 * k, 0.32f * k, white);
 }
 void settings_draw() {  // over the pause menu, at the bottom of the screen
   if (!settings_up()) return;
