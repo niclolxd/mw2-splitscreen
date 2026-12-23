@@ -1509,19 +1509,26 @@ void take_order(uintptr_t client, const char* text, bool all) {
   g_orders[g_orderCount].all = all;
   snprintf(g_orders[g_orderCount++].text, sizeof g_orders[0].text, "%s", text);
 }
+// The game turns the sound down for a player who is hurt, down, dazed or holds their breath (2 to 4). There is one pair of speakers here:
+// the other one would hear nothing, either.
+void hook_channel_volumes(int why, uintptr_t volumes, int ms) {  // calls of 0x14023d050
+  if (why >= 2 && why <= 4 && two_players()) return;
+  reinterpret_cast<void (*)(int, uintptr_t, int)>(va(0x14023d050))(why, volumes, ms);
+}
+void queue_order(uintptr_t client, const char* text);
 void hook_queue_one(uintptr_t client, const char* text) {  // 0x140233c55: to one player
 #ifdef MW2SS_TEST
   if (text && !strncmp(text, "give_achievement", 16)) return logf("test: not given: %.60s", text);  // tests must not unlock anything for the user
 #endif
   take_order(client, text, false);
-  reinterpret_cast<void (*)(uintptr_t, const char*)>(va(0x140232c30))(client, text);
+  queue_order(client, text);
 }
 void hook_queue_all(uintptr_t client, const char* text) {  // 0x140233c83: to every player, once for each
 #ifdef MW2SS_TEST
   if (text && !strncmp(text, "give_achievement", 16)) return logf("test: not given: %.60s", text);  // tests must not unlock anything for the user
 #endif
   take_order(client, text, true);
-  reinterpret_cast<void (*)(uintptr_t, const char*)>(va(0x140232c30))(client, text);
+  queue_order(client, text);
 }
 // Config strings are shared, but the client game keeps these in a form of its own: objectives, targets, compass. The order that one has
 // changed comes to player 2 before player 1's client has put the new text in place: player 2 then read the old one again, and the box
@@ -1656,6 +1663,8 @@ float hook_second_ear_volume(float* place) {  // 0x1402af58b
   return g_ear2 ? 1.f : reinterpret_cast<float (*)(float*)>(va(0x140237ba0))(place);
 }
 int g_slotsWas[2][3], g_newSnapWas = 0;
+extern CRITICAL_SECTION g_roles;
+bool g_rolesHeld = false;
 uint8_t g_keepWas[0x64];
 void p2_put_back() {  // end of player 2's half; also after an error, for which the game jumps out of the picture
   if (!g_inP2) return;
@@ -1666,6 +1675,7 @@ void p2_put_back() {  // end of player 2's half; also after an error, for which 
   for (const Region& r : kKeep) memcpy(reinterpret_cast<void*>(va(r.at)), k, r.size), k += r.size;
   g_inP2 = false;
   g_pass = 0;
+  if (g_rolesHeld) g_rolesHeld = false, LeaveCriticalSection(&g_roles);
 }
 void p2_forget() {  // before 0x1400a92b0 (call at 0x1400ca79d) and on a new map: frees player 2's gun
   p2_put_back();
@@ -1834,7 +1844,43 @@ void hook_sound_update() {  // calls of 0x1400d5190
 }
 
 // The whole match frame. Replaces hook_active_frame.
+// While player 2's half is made slot 0 is "someone far away". A step of the server part in that time (a console command or a setting that
+// has to wait for it ends one, or it runs on a thread of its own) took no commands of player 1, who then was pulled back for seconds, and
+// dropped the orders to them: music, hints, weapon changes. So it never sees the slots that way round.
+CRITICAL_SECTION g_roles;  // held while the slots are the other way round, and during a step on another thread
+DWORD g_drawThread = 0;
+template <class F> void with_roles(const char* what, F f) {
+  const bool same = GetCurrentThreadId() == g_drawThread;
+#ifdef MW2SS_TEST
+  static int told = 0;
+  if (g_inP2 && told < 150) told++, logf("ROLES: %.60s during player 2's half, %s thread", what, same ? "same" : "another");
+#endif
+  if (!g_local) return f();
+  if (same) {
+    if (!g_inP2) return f();
+    int other[2][3];
+    for (int i = 0; i < 2; i++) {
+      memcpy(other[i], reinterpret_cast<void*>(va(kSlots + i * kSlotSize)), 12);
+      memcpy(reinterpret_cast<void*>(va(kSlots + i * kSlotSize)), g_slotsWas[i], 12);
+    }
+    f();
+    if (g_inP2)
+      for (int i = 0; i < 2; i++) memcpy(reinterpret_cast<void*>(va(kSlots + i * kSlotSize)), other[i], 12);
+    return;
+  }
+  bool got = false;  // not for ever: the picture may be waiting for this step
+  for (const DWORD t = GetTickCount(); !(got = TryEnterCriticalSection(&g_roles)) && GetTickCount() - t < 60;) SwitchToThread();
+  f();
+  if (got) LeaveCriticalSection(&g_roles);
+}
+template <uintptr_t kFn> void hook_server_step() {
+  with_roles(kFn == 0x140234260 ? "end of a server step" : "start of a server step", [] { reinterpret_cast<void (*)()>(va(kFn))(); });
+}
+void queue_order(uintptr_t client, const char* text) {
+  with_roles(text, [&] { reinterpret_cast<void (*)(uintptr_t, const char*)>(va(0x140232c30))(client, text); });
+}
 void hook_active_frame(int lc, int a, int b) {  // 0x1400d58fa
+  g_drawThread = GetCurrentThreadId();
   auto frame = reinterpret_cast<void (*)(int, int, int)>(va(0x1400bca00));
   g_pass = 0;
   const bool p2 = g_views > 1 && two_players() && (g_cg2 || g_ps2New);
@@ -1864,6 +1910,9 @@ void hook_active_frame(int lc, int a, int b) {  // 0x1400d58fa
   const uintptr_t snaps[2] = {at<uintptr_t>(0x14040cac0), at<uintptr_t>(0x14040cac8)};
   g_newSnapWas = at<int>(0x14051debc);
   for (int i = 0; i < 2; i++) memcpy(g_slotsWas[i], reinterpret_cast<void*>(va(kSlots + i * kSlotSize)), 12);
+  bool roles = false;
+  for (const DWORD t = GetTickCount(); !(roles = TryEnterCriticalSection(&g_roles)) && GetTickCount() - t < 60;) SwitchToThread();
+  g_rolesHeld = roles;
   share_weapons();
   swap_own();
   g_inP2 = true;
@@ -2510,6 +2559,11 @@ bool install_player2() {
   for (const uintptr_t s : {0x14023f521ull, 0x14023f571ull}) put(s, 0x1402ad1a0, hook_loop_stop);
   put(0x14023f5c1, 0x1402ad1b0, hook_stream_stop);
 #endif
+  for (const uintptr_t s : {0x1401ee9fcull, 0x1401ef388ull, 0x14022d184ull, 0x14022e9f0ull, 0x1402331aeull, 0x140233232ull, 0x14023339aull, 0x140233576ull,
+                            0x1402343aeull, 0x14026e58full})
+    put(s, 0x140234260, hook_server_step<0x140234260>);
+  for (const uintptr_t s : {0x140233408ull, 0x140233595ull, 0x140233eb4ull, 0x1402343f0ull}) put(s, 0x140234400, hook_server_step<0x140234400>);
+  for (const uintptr_t s : {0x1400b7353ull, 0x1400b7e6eull, 0x1400b7eb0ull, 0x1400c1337ull}) put(s, 0x14023d050, hook_channel_volumes);
   put(0x140234a02, 0x1400d5470, hook_hand_over);
   put(0x140233c55, 0x140232c30, hook_queue_one);
   put(0x140233c83, 0x140232c30, hook_queue_all);
@@ -3366,6 +3420,7 @@ DWORD WINAPI init(void*) {
   settings_load();
   InitializeCriticalSection(&g_hid.lock);  // the game goes on meanwhile: before any hook that uses them
   InitializeCriticalSection(&g_p2.lock);
+  InitializeCriticalSection(&g_roles);
   g_stubs = alloc_near(g_base, 0x1000);
   logf("frame of the match: %s", patch_call(0x1400d58fa, 0x1400bca00, reinterpret_cast<void*>(hook_active_frame)) ? "ok" : "FAILED");
   logf("begin of the frame: %s", patch_call(0x1400bcc6a, 0x14000c840, reinterpret_cast<void*>(hook_begin_frame)) ? "ok" : "FAILED");

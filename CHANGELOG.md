@@ -4,8 +4,10 @@
 
 - With a controller, tapping reloads and holding revives or uses something. Next to a downed partner reloading was impossible.
 - The Predator missile flies where player 2 looks. It flew a little beside the crosshair for the whole flight.
-- Orders of the game no longer get lost when it hangs for a moment. "Hold X to revive" could be missing, red boxes stayed around
-  enemies after a Predator missile, and some voices were silent.
+- The server part of the game could take player 1 for someone far away while player 2's half was drawn. It then ignored player 1's steps
+  (they were pulled back again and again) and dropped orders to them: no "Hold X to revive", no pistol when down, no music, red boxes
+  that stayed after a Predator missile.
+- When one player is down or dazed, the sound is no longer muffled for the other one as well.
 - Menus show the button of the controller instead of "ESC", and the end screen says which buttons to press.
 - Player 2's bullets go where the crosshair was when the trigger was pulled. The kick of the shot itself was added before, which sent
   every bullet of a Desert Eagle over the enemy's head.
