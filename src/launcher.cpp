@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
+#include <cstdio>
 #include <string>
 
 static void fail(const wchar_t* what) {
@@ -38,9 +39,9 @@ static std::string read_file(const std::wstring& p) {
   std::string s;
   HANDLE f = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
   if (f == INVALID_HANDLE_VALUE) return s;
-  char b[256];
+  char b[4096];
   DWORD n = 0;
-  if (ReadFile(f, b, sizeof b, &n, nullptr)) s.assign(b, n);
+  while (ReadFile(f, b, sizeof b, &n, nullptr) && n) s.append(b, n);
   CloseHandle(f);
   return s;
 }
@@ -59,6 +60,53 @@ static std::wstring quoted(const std::wstring& a) {  // as the C runtime takes i
   }
   out.append(slashes * 2, L'\\');
   return out + L"\"";
+}
+
+// Settings from another screen: when the screen cannot show their resolution, the game falls back to 640x480 and keeps that.
+static bool screen_has(DWORD w, DWORD h) {
+  DEVMODEW m{};
+  m.dmSize = sizeof m;
+  for (DWORD i = 0; EnumDisplaySettingsW(nullptr, i, &m); i++)
+    if (m.dmPelsWidth == w && m.dmPelsHeight == h) return true;
+  return false;
+}
+static void fix_resolution(const std::wstring& game) {
+  const std::wstring path = game + L"players\\config.cfg", fresh = path + L".new";
+  std::string s = read_file(path);
+  auto value = [&](const char* key, size_t& at, size_t& len) {
+    const std::string k = std::string("seta ") + key + " \"";
+    at = s.find(k);
+    if (at == std::string::npos) return false;
+    at += k.size();
+    const size_t end = s.find('"', at);
+    len = end - at;
+    return end != std::string::npos;
+  };
+  size_t at, len;
+  unsigned w = 0, h = 0;
+  if (!value("r_mode", at, len) || sscanf(s.substr(at, len).c_str(), "%ux%u", &w, &h) != 2) return;
+  DEVMODEW now{};
+  now.dmSize = sizeof now;
+  if (!EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &now) || now.dmPelsWidth < 640) return;
+  if (screen_has(w, h) && !(w == 640 && h == 480 && now.dmPelsWidth > 1000)) return;
+  s.replace(at, len, std::to_string(now.dmPelsWidth) + "x" + std::to_string(now.dmPelsHeight));
+  if (value("r_displayRefresh", at, len)) s.replace(at, len, std::to_string(now.dmDisplayFrequency) + " Hz");
+  HANDLE f = CreateFileW(fresh.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+  if (f == INVALID_HANDLE_VALUE) return;
+  DWORD n = 0;
+  const bool ok = WriteFile(f, s.data(), DWORD(s.size()), &n, nullptr) && n == s.size();
+  CloseHandle(f);
+  if (!ok || !MoveFileExW(fresh.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) DeleteFileW(fresh.c_str());
+}
+
+// "Set Optimal Settings?" comes up on a new graphics card, in a window no controller can answer. No keeps the settings.
+static BOOL CALLBACK say_no(HWND h, LPARAM pid) {
+  DWORD p = 0;
+  wchar_t kind[16], title[80];
+  GetWindowThreadProcessId(h, &p);
+  if (p != DWORD(pid) || !GetClassNameW(h, kind, 16) || wcscmp(kind, L"#32770")) return TRUE;
+  if (GetWindowTextW(h, title, 80) && wcsstr(title, L"Optimal Settings")) PostMessageW(h, WM_COMMAND, IDNO, 0);
+  return TRUE;
 }
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
@@ -89,7 +137,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // The game deletes this file as it starts. Other programs in the folder (IW4x) keep their number in it: put it back.
   const std::string idWas = read_file(id);
   // Left behind when the game did not close by itself: it then asks about "safe mode" in a window no controller can answer.
-  if (!game_running()) DeleteFileW((game + L"__iw4sp").c_str());
+  if (!game_running()) DeleteFileW((game + L"__iw4sp").c_str()), fix_resolution(game);
   // Started outside Steam the game asks Steam to start it again, without the mod, unless its number is here.
   SetEnvironmentVariableW(L"SteamAppId", L"10180");
   SetEnvironmentVariableW(L"SteamGameId", L"10180");
@@ -109,6 +157,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     DWORD n;
     if (f != INVALID_HANDLE_VALUE) WriteFile(f, idWas.data(), DWORD(idWas.size()), &n, nullptr), CloseHandle(f);
   }
+  for (int i = 0; ok && i < 40 && WaitForSingleObject(pi.hProcess, 500) == WAIT_TIMEOUT; i++) EnumWindows(say_no, LPARAM(pi.dwProcessId));
   if (!ok) {
     if (WaitForSingleObject(pi.hProcess, 0) != WAIT_TIMEOUT) {
       MessageBoxW(nullptr, L"The game closed before the mod could load. Is Steam running?", L"MW2 split-screen", MB_ICONERROR);

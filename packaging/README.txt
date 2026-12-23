@@ -13,7 +13,7 @@ INSTALL
        bash -c 'exec "${@/iw4sp.exe/mw2ss.exe}"' -- %command%
      and in Steam Input use a gamepad layout for each controller. (Not tried yet.)
    Starting iw4sp.exe directly runs the game without the mod. Other mods in the folder are left alone.
-   If the game asks about "optimal settings", No keeps your settings.
+   The question about "optimal settings" is answered with No by itself: your settings stay.
 
 PLAY
 1. Connect two controllers (Xbox style, PS5 or PS4). With only one, player 1 can use mouse and keyboard.

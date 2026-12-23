@@ -1,5 +1,10 @@
 # Changes
 
+## v0.1.4 (2026-12-23)
+
+- Settings from another screen no longer start the game in 640x480: the launcher then takes the resolution of the desktop.
+- "Set Optimal Settings?" is answered with No by itself; a controller cannot answer that window.
+
 ## v0.1.3 (2026-12-23)
 
 - Player 2 has their own pause menu in the lower half, like in the MW3 mod: look sensitivity, invert, aim assist, restart, quit.
