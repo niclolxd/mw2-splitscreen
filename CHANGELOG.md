@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The red boxes around enemies go away for player 2 after a Predator missile. Changed objectives and targets reach them reliably.
+- Menus show the button of the controller instead of "ESC", and the end screen says which buttons to press.
 - Player 2's bullets go where the crosshair was when the trigger was pulled. The kick of the shot itself was added before, which sent
   every bullet of a Desert Eagle over the enemy's head.
 - Shots of player 2 are no longer lost when the game hangs for a moment.

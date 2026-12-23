@@ -1211,6 +1211,24 @@ NearAi ai_in_sight(int player, const float* eye, bool said) {
 struct Drawn { int time; float dir[2][3], pos[2][3]; bool valid[0x800]; float at[0x800][3]; };
 Drawn g_drawn[64];
 int g_drawnLast = 0;
+bool two_players();
+void tell_remote() {  // the flight of a missile or drone a player steers, four times a second
+  static DWORD next = 0;
+  if (int(GetTickCount() - next) < 0 || !two_players()) return;
+  for (int p = 0; p < 2; p++) {
+    const uintptr_t ps = server_ps(p);
+    if (!(mem<uint32_t>(ps, 0xc) & 0x80000)) continue;
+    next = GetTickCount() + 250;
+    static float was[2][3] = {};
+    const float *at = g_viewPos[p], *d = g_viewDir[p], m[3] = {at[0] - was[p][0], at[1] - was[p][1], at[2] - was[p][2]};
+    const float flat = sqrtf(m[0] * m[0] + m[1] * m[1]);
+    const int8_t* s = &mem<int8_t>(ps, 0xaca8 + 0x3c);
+    logf("REMOTE player %d: at %.0f %.0f %.0f, looks pitch %.1f yaw %.1f, flies pitch %.1f yaw %.1f (%.0f units), stick %d %d, pad %d %d", p + 1, at[0], at[1], at[2],
+         -asinf(d[2]) * 57.29578f, atan2f(d[1], d[0]) * 57.29578f, atan2f(-m[2], flat) * 57.29578f, atan2f(m[1], m[0]) * 57.29578f, sqrtf(flat * flat + m[2] * m[2]), s[0], s[1],
+         g_pads[p].now.rx, g_pads[p].now.ry);
+    memcpy(was[p], at, 12);
+  }
+}
 void note_drawn() {  // before the next picture: everything still is as in the last one
   const int time = at<int>(0x140422434);
   if (g_shots <= 0 || at<int>(0x140533cb8) != 6 || g_drawn[g_drawnLast & 63].time == time) return;
@@ -1304,6 +1322,8 @@ void test_aim() {  // looks at the nearest soldier
 #endif
 void settings_input();
 void settings_draw();
+void end_hint_draw();
+float ui_width(const char* s, float scale);
 void p2_menu_frame();
 void p2_menu_draw();
 void input_frame() {  // in hook_frame, before the picture is made
@@ -1311,6 +1331,7 @@ void input_frame() {  // in hook_frame, before the picture is made
   settings_input();
 #ifdef MW2SS_TEST
   note_drawn();
+  tell_remote();
   test_aim();
 #endif
   p2_menu_frame();
@@ -1414,11 +1435,7 @@ bool order_is(const char* text, const char* word) {
   return !strncmp(text, word, n) && (!text[n] || text[n] == ' ');
 }
 bool p2_wants(const char* t, bool all) {
-  if (order_is(t, "cs")) {  // config strings are shared, but the client game keeps these in a form of its own: objectives, targets, compass
-    if (!g_cg2) return false;  // player 2's copy is made of player 1's, which has them
-    const int n = atoi(t + 3);
-    return n == 9 || n == 0xb || (n >= 0x10 && n < 0x30) || (n >= 0x50 && n < 0x70) || (n >= 0x890 && n <= 0x892);
-  }
+  if (order_is(t, "cs")) return false;  // see p2_strings
   if (order_is(t, "ls") || order_is(t, "ls_stop")) return !all;  // sounds "in the ear" for both: player 1 has started them
   for (const char* w : {"sw", "cp", "gm", "gmb", "obj_update", "obj_complete", "obj_failed", "opendeadscreen", "closedeadscreen", "scr_blur", "clear_blur", "scr_fade", "watersheeting",
                         "offhand", "showViewModel", "hideViewModel", "ret_lock_on", "visionset_naked", "visionset_night", "visionset_missilecam", "visionset_thermal", "visionset_pain",
@@ -1476,7 +1493,32 @@ void hook_queue_all(uintptr_t client, const char* text) {  // 0x140233c83: to ev
   take_order(client, text, true);
   reinterpret_cast<void (*)(uintptr_t, const char*)>(va(0x140232c30))(client, text);
 }
+// Config strings are shared, but the client game keeps these in a form of its own: objectives, targets, compass. The order that one has
+// changed comes to player 2 before player 1's client has put the new text in place: player 2 then read the old one again, and the box
+// around a target that was gone stayed. So look at the texts themselves.
+uint32_t g_strings[0x46];
+template <class F> void each_string(F f) {
+  int k = 0;
+  auto one = [&](int n) {
+    uint32_t h = 2166136261u;
+    if (const char* t = reinterpret_cast<const char* (*)(int)>(va(0x1400ca1e0))(n))
+      for (; *t; t++) h = (h ^ uint8_t(*t)) * 16777619u;
+    f(n, g_strings[k++], h);
+  };
+  one(9), one(0xb);
+  for (int n = 0x10; n < 0x30; n++) one(n);
+  for (int n = 0x50; n < 0x70; n++) one(n);
+  for (int n = 0x890; n <= 0x892; n++) one(n);
+}
+void p2_strings() {
+  each_string([](int n, uint32_t& was, uint32_t is) {
+    if (was == is) return;
+    was = is;
+    reinterpret_cast<void (*)(int, int)>(va(0x1400b4460))(0, n);
+  });
+}
 void run_p2_commands() {  // player 2's client game is in place
+  p2_strings();
   for (int i = 0; i < g_orderCount; i++) {
     const char* c = g_orders[i].text;
     if (order_is(c, "sw")) {  // the weapon goes into player 2's commands, as well
@@ -1520,6 +1562,7 @@ void p2_begin() {
       w += r.size;
     }
   }
+  each_string([](int, uint32_t& was, uint32_t is) { was = is; });  // the copy has them
   g_cg2 = true;
   g_ps2New = false;
 }
@@ -1704,6 +1747,7 @@ void hook_after_halves() {  // 0x1400d5934: from here on things are drawn over t
   reinterpret_cast<void (*)(int)>(va(0x14024d540))(0);
   reinterpret_cast<void (*)()>(va(0x1400dad20))();
   settings_draw();
+  end_hint_draw();
 }
 
 // The game updates the sounds while it builds a view, and then stops every loop that was not asked for since the last time. With two
@@ -2036,7 +2080,19 @@ void capital_place(void* font, float* middle, float* height) {  // where the fon
   *middle = mem<int8_t>(glyph, 3) + *height / 2;
 }
 float button_room(char id, void* font) { return button_height(font) * (button_aspect(id) + 0.12f); }
+const char* button_mark(const char* name, bool ps);
+// "Back - ESC" in the game's menus: with a controller in player 1's hands the button that does the same (B is sent as ESC).
+const char* menu_text(const char* s, char (&own)[256]) {
+  if (!s || !g_pads[0].on || !game_menu_input()) return s;
+  const size_t n = strlen(s);
+  if (n < 3 || n > 200 || strcmp(s + n - 3, "ESC")) return s;
+  if (n > 3 && isalpha(static_cast<unsigned char>(s[n - 4]))) return s;  // the end of another word
+  snprintf(own, sizeof own, "%.*s%s", int(n - 3), s, button_mark("B", g_pads[0].slot == 4));
+  return own;
+}
 int hook_text_width(const char* s, int max, void* font) {  // 0x140009b30
+  char own[256];
+  s = menu_text(s, own);
   if (!s || !strchr(s, '\x01')) return g_origWidth(s, max, font);
   char part[512];
   float w = 0;
@@ -2052,6 +2108,8 @@ int hook_text_width(const char* s, int max, void* font) {  // 0x140009b30
   return int(w + 0.5f);
 }
 void* hook_text(const char* s, int max, void* font, float x, float y, float sx, float sy, float rot, const float* rgba, int style, int cursor, char cursorChar) {  // 0x14000d0f0
+  char own[256];
+  s = menu_text(s, own);
   if (!s || !strchr(s, '\x01')) return g_origText(s, max, font, x, y, sx, sy, rot, rgba, style, cursor, cursorChar);
   void* cmd = nullptr;
   char part[512], color[3] = "";
@@ -2226,6 +2284,15 @@ void p2_menu_draw() {  // looks like the one of the MW3 mod
   snprintf(h, sizeof h, g_p2Menu.confirm ? "%s YES    %s NO" : "%s SELECT    %s BACK", button_mark("A", ps), button_mark("B", ps));
   ui_text(h, x, H - 32 * k, 0.28f * k, hint);
   ui_text("PLAYER 2 PAUSED THE GAME", x, y0 - 24 * k, 0.32f * k, white);
+}
+void end_hint_draw() {  // under the end screen, which names no buttons
+  if (!g_split || !*end_popup() || !game_menu_input() || (!g_pads[0].on && !g_pads[1].on)) return;
+  const bool ps = (g_pads[0].on ? g_pads[0] : g_pads[1]).slot == 4;
+  const float k = at<int>(0x140548c00) / 720.f, white[4] = {1, 1, 1, 0.9f};
+  char h[96];
+  snprintf(h, sizeof h, "%s %s CHOOSE     %s SELECT", button_mark("D-PAD LEFT", ps), button_mark("D-PAD RIGHT", ps), button_mark("A", ps));
+  const float size = 0.36f * k;
+  ui_text(h, (at<int>(0x140548bfc) - ui_width(h, size)) / 2, 640 * k, size, white);
 }
 void settings_draw() {  // over the pause menu, at the bottom of the screen
   if (!settings_up()) return;
