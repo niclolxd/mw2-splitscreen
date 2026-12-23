@@ -2407,17 +2407,18 @@ int hook_key_text(int lc, const char* binding, char* out, int size) {  // calls 
   snprintf(out, size_t(size), "%s", button_mark(name, pad.slot == 4));
   return 1;
 }
-// With a controller a tap reloads and holding takes a gun from the ground, as on the consoles. On PC the hold time is 0.
+// With a controller a tap reloads; holding revives, uses something or takes a gun from the ground, as on the consoles. On PC the hold time is 0.
 void hook_use(uintptr_t ent) {  // 0x14015c52d, server part
   auto use = reinterpret_cast<void (*)(uintptr_t)>(va(0x1401abe10));
   const uintptr_t player = (ent - va(kGentities)) / 0x2a0, dvar = at<uintptr_t>(0x140d9c050), client = mem<uintptr_t>(ent, 0x108);
   if (player > 1 || !dvar || !client || !g_pads[player].on) return use(ent);
   int target = int(mem<uint16_t>(client, 0xae04)) - 1;  // what the button is being held for; on the first press still nothing:
   if (target < 0) target = mem<int>(client, 0x1a8);     // then what the hint is about, or it would be taken at once
-  const bool gun = target >= 0 && target < 0x7ff && mem<uint8_t>(va(kGentities) + uintptr_t(target) * 0x2a0, 0) == 2;  // something lying on the ground (3: a grenade)
+  // Everything but a grenade (3): beside a downed partner a tap could only revive, never reload.
+  const bool held = target >= 0 && target < 0x7ff && mem<uint8_t>(va(kGentities) + uintptr_t(target) * 0x2a0, 0) != 3;
   int& hold = mem<int>(dvar, 0x10);
   const int was = hold;
-  if (gun) hold = 250;
+  if (held) hold = 250;
   use(ent);
   hold = was;
 }

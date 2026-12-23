@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- With a controller, tapping reloads and holding revives or uses something. Next to a downed partner reloading was impossible.
 - The Predator missile flies where player 2 looks. It flew a little beside the crosshair for the whole flight.
 - Orders of the game no longer get lost when it hangs for a moment. "Hold X to revive" could be missing, red boxes stayed around
   enemies after a Predator missile, and some voices were silent.
