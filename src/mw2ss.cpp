@@ -516,7 +516,7 @@ uintptr_t p2_ps() {  // real address, 0 while there is no player 2
 }
 bool game_menu_input() { return at<uint32_t>(0x140533cb0) & 0x11; }  // 0x10 a menu, 1 the console
 // Player 2's own pause menu, in the lower half. It pauses the game for both.
-enum { M_RESUME, M_SENS, M_INVERT, M_ASSIST, M_RESTART, M_QUIT, M_COUNT };
+enum { M_RESUME, M_SENS, M_INVERT, M_ASSIST, M_FOV, M_RESTART, M_QUIT, M_COUNT };
 struct P2Menu {
   bool open = false, confirm = false;  // confirm: restart or quit chosen, waiting for A (yes) or B (no)
   int item = 0, stick = 0;             // stick: the last direction, so that one push is one step
@@ -537,7 +537,7 @@ struct Pad {
   int lockEnt = -1, lastEnt = -1;
   float lastAt[2] = {};
   bool wasAds = false;
-  int sens = 5;
+  int sens = 5, fov = 65;  // 65 is the game's own view angle
   bool invert = false, assist = true;
 } g_pads[2];
 bool g_p1Keyboard = false;  // player 1 stays on the keyboard: a single pad is player 2's
@@ -1952,6 +1952,24 @@ void p2_boost(int time) {  // before player 2's picture
   }
 }
 void p2_boost_end() { memcpy(reinterpret_cast<void*>(va(0x1403efcf0)), g_shakesWas, sizeof g_shakesWas); }
+// Each player's own view angle: cg_fov while their half is made. Missions that set another angle themselves keep it.
+struct OwnFov {
+  float* v = nullptr;
+  float was = 0;
+  explicit OwnFov(int player) {
+    const uintptr_t dvar = at<uintptr_t>(0x14051e1a8);
+    if (!g_split || !dvar || g_pads[player].fov == 65) return;
+    static float set = 0;  // still there after an error in the middle of a picture
+    float& now = mem<float>(dvar, 0x10);
+    if (set != 0 && now == set) now = 65;
+    if (now != 65) return;
+    v = &now, was = now;
+    now = set = float(g_pads[player].fov) + 0.01f;
+  }
+  ~OwnFov() {
+    if (v) *v = was;
+  }
+};
 void hook_active_frame(int lc, int a, int b) {  // 0x1400d58fa
   g_drawThread = GetCurrentThreadId();
   auto frame = reinterpret_cast<void (*)(int, int, int)>(va(0x1400bca00));
@@ -1967,7 +1985,10 @@ void hook_active_frame(int lc, int a, int b) {  // 0x1400d58fa
   g_soundsDue = false;
   // Player 2's shots are played from their own state below, not from the body as well.
   at<int>(0x140441070 + 0x1a8 + 0x194) = at<int>(0x140441070 + 0x1a8 + 0x170);
-  frame(lc, a, b);
+  {
+    const OwnFov own(0);
+    frame(lc, a, b);
+  }
   // The list of 2D commands of a view ends with a zero that the game writes once per picture. Without one here the upper half
   // went on with player 2's list: their scope, damage and hints showed in both halves.
   reinterpret_cast<void (*)()>(va(0x14000c800))();
@@ -1999,7 +2020,10 @@ void hook_active_frame(int lc, int a, int b) {  // 0x1400d58fa
   at<float>(0x140533d08) = at<float>(0x140533d0c) = 0;  // player 1's limits; written again (0x1400c99a0) only while player 2 is stunned
   p2_snapshot(time, step, between, snaps);
   p2_boost(time);
-  frame(0, 0, 0);
+  {
+    const OwnFov own(1);
+    frame(0, 0, 0);
+  }
   p2_boost_end();
   g_p2Zoom = at<float>(0x140533d04);  // 0x1400941b0 has just written it; p2_put_back brings player 1's back
   g_p2Most[0] = at<float>(0x140533d08), g_p2Most[1] = at<float>(0x140533d0c);
@@ -2401,9 +2425,10 @@ void settings_save() {
   FILE* f = fopen(path, "w");
   if (!f) return logf("cannot write mw2ss.cfg");
   fputs("# MW2 Split-Screen. Read when the game starts; delete this file for the standard values.\n"
-        "# sensitivity 1 to 10, invert and aim_assist 0 or 1, hud_size in percent (50 to 200)\n", f);
+        "# sensitivity 1 to 10, invert and aim_assist 0 or 1, fov 65 to 90, hud_size in percent (50 to 200)\n", f);
   for (int p = 0; p < 2; p++)
-    fprintf(f, "p%d_sensitivity %d\np%d_invert %d\np%d_aim_assist %d\n", p + 1, g_pads[p].sens, p + 1, g_pads[p].invert, p + 1, g_pads[p].assist);
+    fprintf(f, "p%d_sensitivity %d\np%d_invert %d\np%d_aim_assist %d\np%d_fov %d\n", p + 1, g_pads[p].sens, p + 1, g_pads[p].invert, p + 1, g_pads[p].assist, p + 1,
+            g_pads[p].fov);
   fprintf(f, "hud_size %d\n", int(g_hudScale * 100 + 0.5f));
   fclose(f);
 }
@@ -2415,6 +2440,7 @@ bool settings_up() {  // not in the options or the question before quitting
   const uintptr_t m = top_menu();
   return m && !strcmp(menu_name(m), "pausedmenu");
 }
+void fov_step(Pad& p, int by);
 void settings_input() {  // once per picture; these buttons do nothing in the game's menus
   static WORD was[2] = {};
   bool changed = false;
@@ -2424,6 +2450,10 @@ void settings_input() {  // once per picture; these buttons do nothing in the ga
     const WORD down = p.now.buttons & ~was[i];
     was[i] = p.now.buttons;
     if (!p.on || !up) continue;
+    static int triggers[2] = {};
+    const int pull = p.now.rt > 100 ? 1 : p.now.lt > 100 ? -1 : 0;
+    if (pull && pull != triggers[i]) fov_step(p, pull), changed = true;
+    triggers[i] = pull;
     if ((down & X_RB) && p.sens < 10) p.sens++, changed = true;
     if ((down & X_LB) && p.sens > 1) p.sens--, changed = true;
     if (down & X_Y) p.assist = !p.assist, changed = true;
@@ -2441,6 +2471,7 @@ void p2_menu_close() {
   logf("player 2's menu closed");
 }
 int stick_dir(const XPad& n) { return n.ly < -18000 ? 1 : n.ly > 18000 ? 2 : n.lx > 18000 ? 3 : n.lx < -18000 ? 4 : 0; }
+void fov_step(Pad& p, int by) { p.fov = p.fov + by * 5 < 65 ? 65 : p.fov + by * 5 > 90 ? 90 : p.fov + by * 5; }
 void p2_menu_input(Pad& p) {
   const int dir = stick_dir(p.now);
   const bool step = dir != g_p2Menu.stick;
@@ -2463,6 +2494,7 @@ void p2_menu_input(Pad& p) {
   switch (g_p2Menu.item) {
     case M_RESUME: if (a) p2_menu_close(); break;
     case M_SENS: if (p.sens + dx >= 1 && p.sens + dx <= 10) p.sens += dx; break;
+    case M_FOV: fov_step(p, dx); break;
     case M_INVERT: if (a || dx) p.invert = !p.invert; break;
     case M_ASSIST: if (a || dx) p.assist = !p.assist; break;
     default: if (a) g_p2Menu.confirm = true; break;
@@ -2492,14 +2524,15 @@ void p2_menu_draw() {  // looks like the one of the MW3 mod
   ui_rect(0, y0, W, H - y0, dim);
   const float x = W * 0.34f, w = W * 0.32f;
   ui_text("PLAYER 2 - PAUSED", x, y0 + 62 * k, 0.55f * k, white);
-  static const char* const names[M_COUNT] = {"RESUME", "LOOK SENSITIVITY", "INVERT LOOK", "AIM ASSIST", "RESTART MISSION", "QUIT MISSION"};
+  static const char* const names[M_COUNT] = {"RESUME", "LOOK SENSITIVITY", "INVERT LOOK", "AIM ASSIST", "FIELD OF VIEW", "RESTART MISSION", "QUIT MISSION"};
   for (int i = 0; i < M_COUNT; i++) {
-    const float y = y0 + (100 + 36 * i) * k;
+    const float y = y0 + (97 + 32 * i) * k;
     const bool sel = i == g_p2Menu.item;
-    if (sel) ui_rect(x - 10 * k, y - 27 * k, w + 20 * k, 36 * k, bar);
+    if (sel) ui_rect(x - 10 * k, y - 25 * k, w + 20 * k, 32 * k, bar);
     ui_text(sel && g_p2Menu.confirm ? (i == M_QUIT ? "QUIT FOR BOTH PLAYERS?" : "RESTART FOR BOTH PLAYERS?") : names[i], x, y, 0.38f * k, sel ? white : grey);
     char v[16] = "";
     if (i == M_SENS) snprintf(v, sizeof v, "%d", p.sens);
+    if (i == M_FOV) snprintf(v, sizeof v, "%d", p.fov);
     if (i == M_INVERT) snprintf(v, sizeof v, "%s", p.invert ? "ON" : "OFF");
     if (i == M_ASSIST) snprintf(v, sizeof v, "%s", p.assist ? "ON" : "OFF");
     if (v[0]) ui_text(v, x + w - 50 * k, y, 0.38f * k, sel ? white : grey);
@@ -2522,14 +2555,15 @@ void end_hint_draw() {  // under the end screen, which names no buttons
 void settings_draw() {  // over the pause menu, at the bottom of the screen
   if (!settings_up()) return;
   const float k = at<int>(0x140548c00) / 720.f, white[4] = {1, 1, 1, 0.9f}, back[4] = {0, 0, 0, 0.55f};
-  ui_rect(30 * k, 636 * k, 700 * k, 62 * k, back);
+  ui_rect(30 * k, 636 * k, 860 * k, 62 * k, back);
   for (int i = 0; i < 2; i++) {
     const Pad& p = g_pads[i];
     const bool ps = p.slot == 4;
     char s[200];
     if (p.on)
-      snprintf(s, sizeof s, "PLAYER %d:  %s %s look speed %d    %s aim assist %s    %s invert %s", i + 1, button_mark("LB", ps), button_mark("RB", ps), p.sens, button_mark("Y", ps),
-               p.assist ? "on" : "off", button_mark("X", ps), p.invert ? "on" : "off");
+      snprintf(s, sizeof s, "PLAYER %d:  %s %s look speed %d    %s aim assist %s    %s invert %s    %s %s view %d", i + 1, button_mark("LB", ps), button_mark("RB", ps), p.sens, button_mark("Y", ps),
+               p.assist ? "on" : "off", button_mark("X", ps), p.invert ? "on" : "off",
+               button_mark("LT", ps), button_mark("RT", ps), p.fov);
     else
       snprintf(s, sizeof s, "PLAYER %d:  no controller", i + 1);
     ui_text(s, 44 * k, (660 + 27 * i) * k, 0.36f * k, white);
@@ -3502,8 +3536,8 @@ void settings_load() {
   if (!f) {
     if ((f = fopen(path, "w"))) {
       fputs("# MW2 Split-Screen. Read when the game starts; delete this file for the standard values.\n"
-            "# sensitivity 1 to 10, invert and aim_assist 0 or 1, hud_size in percent (50 to 200)\n"
-            "p1_sensitivity 5\np1_invert 0\np1_aim_assist 1\np2_sensitivity 5\np2_invert 0\np2_aim_assist 1\nhud_size 130\n", f);
+            "# sensitivity 1 to 10, invert and aim_assist 0 or 1, fov 65 to 90, hud_size in percent (50 to 200)\n"
+            "p1_sensitivity 5\np1_invert 0\np1_aim_assist 1\np1_fov 65\np2_sensitivity 5\np2_invert 0\np2_aim_assist 1\np2_fov 65\nhud_size 130\n", f);
       fclose(f);
     }
     return;
@@ -3515,6 +3549,7 @@ void settings_load() {
     if (key[0] != 'p' || (key[1] != '1' && key[1] != '2') || key[2] != '_') continue;
     Pad& p = g_pads[key[1] - '1'];
     if (!strcmp(key + 3, "sensitivity") && v >= 1 && v <= 10) p.sens = v;
+    if (!strcmp(key + 3, "fov") && v >= 65 && v <= 90) p.fov = v;
     if (!strcmp(key + 3, "invert")) p.invert = v != 0;
     if (!strcmp(key + 3, "aim_assist")) p.assist = v != 0;
   }

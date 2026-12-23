@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Thermal pictures (AC-130, Predator) are no longer smeared for player 1 in split screen.
+- Each player has their own field of view (65 to 90): in player 2's pause menu, and with LT and RT in player 1's.
+- The AC-130 has a clear picture for both players; old pictures no longer smear player 1's.
 - The countdown in the lobby could be skipped, and a mission could be broken off right at the start, both by chance.
 - Player 2 has the same gun after reviving as before.
 - Player 2 hears and feels the Predator missile speed up. The camera of the other player no longer shakes with it.
