@@ -2024,15 +2024,23 @@ void settings_save() {
   fprintf(f, "hud_size %d\n", int(g_hudScale * 100 + 0.5f));
   fclose(f);
 }
+uintptr_t top_menu();
+const char* menu_name(uintptr_t m);
 bool pause_menu_up() { return g_split && !*end_popup() && at<int>(0x140533cb8) == 6 && (at<uint32_t>(0x140533cb0) & 0x10); }
+bool settings_up() {  // not in the options or the question before quitting
+  if (!pause_menu_up()) return false;
+  const uintptr_t m = top_menu();
+  return m && !strcmp(menu_name(m), "pausedmenu");
+}
 void settings_input() {  // once per picture; these buttons do nothing in the game's menus
   static WORD was[2] = {};
   bool changed = false;
+  const bool up = settings_up();
   for (int i = 0; i < 2; i++) {
     Pad& p = g_pads[i];
     const WORD down = p.now.buttons & ~was[i];
     was[i] = p.now.buttons;
-    if (!p.on || !pause_menu_up()) continue;
+    if (!p.on || !up) continue;
     if ((down & X_RB) && p.sens < 10) p.sens++, changed = true;
     if ((down & X_LB) && p.sens > 1) p.sens--, changed = true;
     if (down & X_Y) p.assist = !p.assist, changed = true;
@@ -2041,7 +2049,7 @@ void settings_input() {  // once per picture; these buttons do nothing in the ga
   if (changed) settings_save();
 }
 void settings_draw() {  // over the pause menu, at the bottom of the screen
-  if (!pause_menu_up()) return;
+  if (!settings_up()) return;
   const float k = at<int>(0x140548c00) / 720.f, white[4] = {1, 1, 1, 0.9f}, back[4] = {0, 0, 0, 0.55f};
   ui_rect(30 * k, 636 * k, 700 * k, 62 * k, back);
   for (int i = 0; i < 2; i++) {

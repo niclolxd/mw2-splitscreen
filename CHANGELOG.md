@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+- The controller settings show only in the pause menu itself, no longer over the options and the question before quitting.
+
 ## v0.1.2 (2026-12-23)
 
 - Snowmobiles: player 2 has their own camera. Before, their view turned with player 1's snowmobile.
