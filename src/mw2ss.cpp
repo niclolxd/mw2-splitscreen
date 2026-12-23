@@ -2438,6 +2438,15 @@ void local_stop() {  // back at the menus
 #ifdef MW2SS_TEST
 bool g_god = false;  // "!god 1"
 int g_killAll = 0;   // "!killall PLAYER": every enemy, by this player's hand
+int g_hurt = 0;      // "!hurt PLAYER": goes down
+void hurt_player() {
+  const uintptr_t e = va(kGentities) + uintptr_t(g_hurt - 1) * 0x2a0;
+  g_hurt = 0;
+  float dir[3] = {0, 0, 1};
+  const uintptr_t world = va(kGentities) + uintptr_t(0x7fe) * 0x2a0;
+  reinterpret_cast<void (*)(uintptr_t, uintptr_t, uintptr_t, float*, uintptr_t, int, int, int, uint32_t, uint32_t, uint32_t, uint32_t)>(va(0x140167d30))(e, world, world, dir, e + 0xe8, 2000, 0, 0, 0, 0, 0, 0);
+  logf("hurt: health %d", mem<int>(e, 0x164));
+}
 void kill_all() {
   const uintptr_t me = va(kGentities) + uintptr_t(g_killAll - 1) * 0x2a0;
   g_killAll = 0;
@@ -2456,6 +2465,7 @@ void hook_sv_frame(int msec) {  // also runs while the game waits for a guest to
   if (g_local) {
 #ifdef MW2SS_TEST
     if (g_killAll && two_players() && !at<uint8_t>(0x14192d7e3)) kill_all();
+    if (g_hurt && two_players()) hurt_player();
     for (int p = 0; p < 2 && g_god && two_players(); p++) mem<int>(server_ps(p), 0x14c) = mem<int>(va(kGentities) + uintptr_t(p) * 0x2a0, 0x164) = 100;
 #endif
     at<uint8_t>(0x140545834) = 1;  // player 2 has loaded
@@ -2871,6 +2881,8 @@ void run_line(char* line) {
     for (int i = 0; i < at<int>(kHudMenus + 0x14c0); i++) logf("hud open %d %s", i, mem<const char*>(at<uintptr_t>(kHudMenus + 0x1440 + i * 8), 0));
   } else if (!strncmp(line, "!orders ", 8)) {
     g_logOrders = atoi(line + 8) != 0;
+  } else if (!strncmp(line, "!hurt ", 6)) {
+    g_hurt = atoi(line + 6) == 2 ? 2 : 1;
   } else if (!strncmp(line, "!killall ", 9)) {
     g_killAll = atoi(line + 9) == 1 ? 1 : 2;
   } else if (!strncmp(line, "!god ", 5)) {

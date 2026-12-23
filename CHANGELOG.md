@@ -1,5 +1,11 @@
 # Changes
 
+## v0.1.1 (2026-12-23)
+
+- Player 2 as the gunner of the AC-130 no longer sees player 1's picture shine through; a flashbang whitens their own half.
+- Checked by tests: going down and reviving in both directions, winning a mission and its last screen, both roles in the two
+  missions with a gunner.
+
 ## v0.1.0 (2026-12-23), first test version
 
 - Special Ops missions for two players on one screen, offline: SPLIT SCREEN in the game's own Special Ops menu, with
