@@ -1261,6 +1261,7 @@ constexpr Region kOwn[] = {
     {0x14052f408, 0x280},    // window 3; lines of 0, 1
     {0x14052f7a8, 0x1e0},    // lines of 3; times of 0, 1
     {0x14052f9e8, 0x60},     // times of 3
+    {0x141b761a8, 0x38},     // camera on a vehicle: smoothed angles, distance, free look
     {0x1403efcc8, 0x1c},     // blur after a hit: running time, from, to, now (last one: p2_begin empties it)
 };
 constexpr uint32_t own_size() {
@@ -2905,6 +2906,9 @@ void run_line(char* line) {
            mem<float>(ps, 0x20), mem<float>(ps, 0x24), mem<float>(ps, 0x108), mem<float>(ps, 0x10c), mem<int>(ps, 0x14c), mem<int>(ps, 0x2b4),
            weapon_def(mem<int>(ps, 0x2b4)) ? mem<const char*>(weapon_def(mem<int>(ps, 0x2b4)), 0) : "-", mem<uint32_t>(ps, 0xc));
     }
+    for (int i = 0; i < 2; i++)
+      logf("camera %d: at %.0f %.0f %.0f, yaw %.1f, pitch %.1f", i + 1, g_viewPos[i][0], g_viewPos[i][1], g_viewPos[i][2],
+           atan2f(g_viewDir[i][1], g_viewDir[i][0]) * 57.29578f, -asinf(g_viewDir[i][2]) * 57.29578f);
     logf("players %d, slot 2 state %d, level time %d, split %d", at<int>(0x1403c3eb0), at<int>(0x1419b0320), at<int>(0x140d96ec8), g_split);
   } else {
     reinterpret_cast<void (*)(int, int, const char*)>(va(0x1401ef150))(0, 0, line);
