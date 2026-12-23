@@ -2259,10 +2259,13 @@ const char* button_mark(const char* name, bool ps);
 // "Back - ESC" in the game's menus: with a controller in player 1's hands the button that does the same (B is sent as ESC).
 const char* menu_text(const char* s, char (&own)[256]) {
   if (!s || !g_pads[0].on || !game_menu_input()) return s;
-  const size_t n = strlen(s);
-  if (n < 3 || n > 200 || strcmp(s + n - 3, "ESC")) return s;
+  size_t n = strlen(s);
+  if (n < 3 || n > 200) return s;
+  const char* tail = s + n;  // "Back ^0- ^3ESC^7": colours behind it stay
+  while (n > 3 && (s[n - 1] == ' ' || (s[n - 2] == '^' && isdigit(static_cast<unsigned char>(s[n - 1]))))) n -= s[n - 1] == ' ' ? 1 : 2, tail = s + n;
+  if (strncmp(s + n - 3, "ESC", 3)) return s;
   if (n > 3 && isalpha(static_cast<unsigned char>(s[n - 4]))) return s;  // the end of another word
-  snprintf(own, sizeof own, "%.*s%s", int(n - 3), s, button_mark("B", g_pads[0].slot == 4));
+  snprintf(own, sizeof own, "%.*s%s%s", int(n - 3), s, button_mark("B", g_pads[0].slot == 4), tail);
   return own;
 }
 int hook_text_width(const char* s, int max, void* font) {  // 0x140009b30
