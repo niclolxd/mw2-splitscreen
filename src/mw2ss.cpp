@@ -1371,10 +1371,16 @@ void take_order(uintptr_t client, const char* text, bool all) {
   snprintf(g_orders[g_orderCount++].text, sizeof g_orders[0].text, "%s", text);
 }
 void hook_queue_one(uintptr_t client, const char* text) {  // 0x140233c55: to one player
+#ifdef MW2SS_TEST
+  if (text && !strncmp(text, "give_achievement", 16)) return logf("test: not given: %.60s", text);  // tests must not unlock anything for the user
+#endif
   take_order(client, text, false);
   reinterpret_cast<void (*)(uintptr_t, const char*)>(va(0x140232c30))(client, text);
 }
 void hook_queue_all(uintptr_t client, const char* text) {  // 0x140233c83: to every player, once for each
+#ifdef MW2SS_TEST
+  if (text && !strncmp(text, "give_achievement", 16)) return logf("test: not given: %.60s", text);  // tests must not unlock anything for the user
+#endif
   take_order(client, text, true);
   reinterpret_cast<void (*)(uintptr_t, const char*)>(va(0x140232c30))(client, text);
 }
@@ -2415,10 +2421,25 @@ void local_stop() {  // back at the menus
 }
 #ifdef MW2SS_TEST
 bool g_god = false;  // "!god 1"
+int g_killAll = 0;   // "!killall PLAYER": every enemy, by this player's hand
+void kill_all() {
+  const uintptr_t me = va(kGentities) + uintptr_t(g_killAll - 1) * 0x2a0;
+  g_killAll = 0;
+  int n = 0;
+  float dir[3] = {0, 0, 1};
+  for (int i = 2; i < 0x7fe; i++) {
+    const uintptr_t e = va(kGentities) + uintptr_t(i) * 0x2a0;
+    if (!mem<uint8_t>(e, 0xb0) || !mem<uintptr_t>(e, 0x110) || mem<int>(e, 0x164) <= 0 || !mem<uintptr_t>(e, 0x118) || mem<int>(mem<uintptr_t>(e, 0x118), 8) != 1) continue;  // team 1
+    reinterpret_cast<void (*)(uintptr_t, uintptr_t, uintptr_t, float*, uintptr_t, int, int, int, uint32_t, uint32_t, uint32_t, uint32_t)>(va(0x140167d30))(e, me, me, dir, e + 0xe8, 20000, 0, 2, mem<uint32_t>(server_ps(me == va(kGentities) ? 0 : 1), 0x2b4), 0, 0, 0);
+    n++;
+  }
+  logf("killed %d", n);
+}
 #endif
 void hook_sv_frame(int msec) {  // also runs while the game waits for a guest to load
   if (g_local) {
 #ifdef MW2SS_TEST
+    if (g_killAll && two_players() && !at<uint8_t>(0x14192d7e3)) kill_all();
     for (int p = 0; p < 2 && g_god && two_players(); p++) mem<int>(server_ps(p), 0x14c) = mem<int>(va(kGentities) + uintptr_t(p) * 0x2a0, 0x164) = 100;
 #endif
     at<uint8_t>(0x140545834) = 1;  // player 2 has loaded
@@ -2834,6 +2855,8 @@ void run_line(char* line) {
     for (int i = 0; i < at<int>(kHudMenus + 0x14c0); i++) logf("hud open %d %s", i, mem<const char*>(at<uintptr_t>(kHudMenus + 0x1440 + i * 8), 0));
   } else if (!strncmp(line, "!orders ", 8)) {
     g_logOrders = atoi(line + 8) != 0;
+  } else if (!strncmp(line, "!killall ", 9)) {
+    g_killAll = atoi(line + 9) == 1 ? 1 : 2;
   } else if (!strncmp(line, "!god ", 5)) {
     g_god = atoi(line + 5);
   } else if (!strncmp(line, "!try ", 5)) {
