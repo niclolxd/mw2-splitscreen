@@ -2133,6 +2133,20 @@ void hook_stream_stop(int channel) {  // 0x14023f5c1
   reinterpret_cast<void (*)(int)>(va(0x1402ad1b0))(channel);
 }
 #endif
+// Thermal pictures and stuns mix the last picture into the new one. On PC the game can only keep and draw the whole screen from its top
+// left corner: player 2 saw player 1's half shine through. Without it for player 2; a flash whitens their half instead.
+void hook_old_picture(int lc, int ms) {  // calls of 0x1400b75b0
+  if (!g_inP2) reinterpret_cast<void (*)(int, int)>(va(0x1400b75b0))(lc, ms);
+}
+void hook_flash(int lc) {  // 0x1400bd427
+  if (!g_inP2) return reinterpret_cast<void (*)(int)>(va(0x1400b7670))(lc);
+  const int start = at<int>(0x14043b5b0), length = at<int>(0x14043b5b4), left = start + length - at<int>(0x140422434);
+  const uintptr_t kind = at<uintptr_t>(0x14043b5a8);
+  if (!start || length < 1 || left < 1 || !kind) return;
+  const int fade = mem<int>(kind, 8) > 0 ? mem<int>(kind, 8) : 1;
+  const float white[4] = {1, 1, 1, left >= fade ? 1.f : float(left) / float(fade)};
+  ui_rect(0, 0, float(at<int>(0x140548bfc)), float(at<int>(0x140548c00)), white);
+}
 bool install_player2() {
   bool ok = true;
   auto put = [&](uintptr_t site, uintptr_t was, auto* hook) { ok = patch_call(site, was, reinterpret_cast<void*>(hook)) && ok; };
@@ -2154,6 +2168,8 @@ bool install_player2() {
   for (const uintptr_t s : {0x1400ac4efull, 0x1400ac551ull, 0x1400ac586ull, 0x1400ac5d6ull, 0x1400accf1ull, 0x1400acd11ull, 0x1400acd31ull,
                             0x1400ae651ull, 0x1400ae986ull, 0x1400aef30ull})
     put(s, 0x14025b980, hook_key_text);
+  put(0x1400bd427, 0x1400b7670, hook_flash);
+  for (const uintptr_t s : {0x1400bd4b1ull}) put(s, 0x1400b75b0, hook_old_picture);
   put(0x14015c52d, 0x1401abe10, hook_use);
   put(0x14025bdce, 0x14025a910, hook_key_in_text);
   for (const uintptr_t s : {0x1400ac515ull, 0x1400ac535ull, 0x1400ac56aull}) put(s, 0x14024ead0, hook_pickup_text);
