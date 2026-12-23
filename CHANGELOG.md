@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased (first test version)
+## v0.1.0 (2026-12-23), first test version
 
 - Special Ops missions for two players on one screen, offline: SPLIT SCREEN in the game's own Special Ops menu, with
   difficulty, the gunner role and "ready" for both players.
@@ -8,3 +8,5 @@
 - Player 2 has their own camera, gun, scope, minimap, ammo, damage effects and hints; both players see each other.
 - One pause menu for both players; restart and quit work.
 - Settings in `mw2ss.cfg`.
+- Known: the soundtrack of a player who is down needs another listen; missions have been started, played into and restarted by
+  tests, but hardly any has been played to its end by two people yet.
