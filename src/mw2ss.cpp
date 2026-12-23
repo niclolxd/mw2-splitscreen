@@ -1284,6 +1284,8 @@ void tell_shot(int n, const float* from, const float* dir, const NearAi& a, int 
   if (!d || a.ent < 0 || !d->valid[a.ent]) return logf("SHOT player %d %s: no picture of command %d or no soldier", n + 1, name, time);
   const float* p = d->at[a.ent];
   const float dx = a.at[0] - p[0], dy = a.at[1] - p[1], x = p[0] - from[0], y = p[1] - from[1];
+  const float *c = d->dir[n], up = asinf(dir[2]) - asinf(c[2]), side = atan2f(dir[1], dir[0]) - atan2f(c[1], c[0]);
+  logf("ANGLE player %d %s aimed %.2f: bullet %.3f up, %.3f left of the crosshair", n + 1, name, mem<float>(ps, 0x2c0), up * 57.29578f, norm180(side * 57.29578f));
   logf("SHOT player %d %s: soldier %d at %.0f, crosshair %.1f off him, bullet %.1f off him, hit entity %d; aimed %.2f, spread %.0f of 255; server has him %.1f from the picture; command %d, level %d", n + 1, name,
        a.ent, sqrtf(x * x + y * y), off_line(d->pos[n], d->dir[n], p), off_line(from, dir, p), hit, mem<float>(ps, 0x2c0), mem<float>(ps, 0x2c4), sqrtf(dx * dx + dy * dy), time, at<int>(0x140d96ec8));
 }
@@ -1873,8 +1875,12 @@ template <class F> void with_roles(const char* what, F f) {
   f();
   if (got) LeaveCriticalSection(&g_roles);
 }
-template <uintptr_t kFn> void hook_server_step() {
-  with_roles(kFn == 0x140234260 ? "end of a server step" : "start of a server step", [] { reinterpret_cast<void (*)()>(va(kFn))(); });
+template <uintptr_t kFn> void hook_server_step() {  // 0x1402349a0 hands the orders over: only to those who sit here
+#ifdef MW2SS_TEST
+  static int told = 0;
+  if (g_inP2 && told++ < 12) logf("ROLES: called from %llx", (unsigned long long)(uintptr_t(__builtin_return_address(0)) - g_base + 0x140000000));
+#endif
+  with_roles(kFn == 0x140234260 ? "end of a server step" : kFn == 0x1402349a0 ? "handing over" : "start of a server step", [] { reinterpret_cast<void (*)()>(va(kFn))(); });
 }
 void queue_order(uintptr_t client, const char* text) {
   with_roles(text, [&] { reinterpret_cast<void (*)(uintptr_t, const char*)>(va(0x140232c30))(client, text); });
@@ -2564,6 +2570,7 @@ bool install_player2() {
     put(s, 0x140234260, hook_server_step<0x140234260>);
   for (const uintptr_t s : {0x140233408ull, 0x140233595ull, 0x140233eb4ull, 0x1402343f0ull}) put(s, 0x140234400, hook_server_step<0x140234400>);
   for (const uintptr_t s : {0x1400b7353ull, 0x1400b7e6eull, 0x1400b7eb0ull, 0x1400c1337ull}) put(s, 0x14023d050, hook_channel_volumes);
+  for (const uintptr_t s : {0x140230f77ull, 0x1402343b3ull}) put(s, 0x1402349a0, hook_server_step<0x1402349a0>);
   put(0x140234a02, 0x1400d5470, hook_hand_over);
   put(0x140233c55, 0x140232c30, hook_queue_one);
   put(0x140233c83, 0x140232c30, hook_queue_all);
