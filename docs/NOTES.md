@@ -48,3 +48,6 @@ in the lower half is the way to try first.
 - **Split screen from the game's own menu**: SPLIT SCREEN on the Special Ops menu, lobby on the mission's panel (difficulty,
   gunner role, both ready). Pause menu once over both halves, resume and restart work. Player 2 sees enemies where they are:
   skeletons are kept relative to the eye they were made for and must be made anew for the second half (0x1400d4a10).
+- **All 25 so_* missions start, run and restart with two players** (tour of 2026-12-23, windowed 1080p). The arms of player 2's
+  guns have to be set every picture (0x1400c5880); an error in player 2's half is cleaned up (`p2_put_back`).
+- Builds: `sh build.sh` (normal), `sh build.sh test` (! commands, build/test).

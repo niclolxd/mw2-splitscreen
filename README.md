@@ -1,9 +1,33 @@
 # MW2 Split-Screen
 
-Local split screen with controllers for the Special Ops missions of Call of Duty: Modern Warfare 2 (2009) on PC.
+Local 2-player split-screen Special Ops with controllers for the PC version of Call of Duty: Modern Warfare 2 (2009),
+64-bit Steam build (`iw4sp.exe`).
 
-**Not playable yet.** Work has just begun; there is nothing to download.
+**Status: early test version.** See [CHANGELOG.md](CHANGELOG.md).
+- SPLIT SCREEN in the game's own Special Ops menu, with a lobby for both players
+- player 1 on the top half, player 2 on the bottom half, each with their own controller, gun and HUD
+- played offline; nothing is sent to other players
 
-A separate project from [mw3-splitscreen](https://github.com/niclolxd/mw3-splitscreen), with the same aim: two players at one PC,
-offline, each with their own half of the screen and their own controller. No game files are included; the game itself (Steam)
-is needed.
+A separate project from [mw3-splitscreen](https://github.com/niclolxd/mw3-splitscreen), with the same aim.
+
+## Install
+
+Run `mw2-splitscreen-setup`: it finds the game through Steam, installs the mod and makes a shortcut. Windows may warn that it does
+not know the program (it is not signed). There is also a zip to copy by hand. SteamOS, controls and settings:
+[packaging/README.txt](packaging/README.txt).
+
+## How it works
+
+- `src/launcher.cpp` (`mw2ss.exe`): starts `iw4sp.exe` and loads `mw2ss.dll`.
+- `src/mw2ss.cpp` (`mw2ss.dll`): hooks the game. Player 2 is the second client of the game's own co-op mode, hosted locally with no
+  network; the match frame is drawn once per player.
+- `src/setup.cpp`: the setup program.
+- `docs/NOTES.md`: what is known about the game's code.
+- Build: `sh build.sh` (llvm-mingw), with test commands: `sh build.sh test`. Package: `sh tools/package.sh VERSION`.
+
+This repository holds only original code and notes. It contains no game files: you need your own copy of Modern Warfare 2 on
+Steam.
+
+## Contributions
+
+This is a personal project and does not accept outside contributions (pull requests are not reviewed or merged).

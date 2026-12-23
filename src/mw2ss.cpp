@@ -135,7 +135,11 @@ struct Refdef {
 };
 int g_views = 1;       // 2: split screen as soon as there is a second player
 bool g_split = false;  // two halves are being drawn
+#ifdef MW2SS_TEST
 int g_try = 0;  // "!try BITS": test switches
+#else
+constexpr int g_try = 0;
+#endif
 bool g_local = false;  // a match with player 2 on this computer
 
 int g_pass = 0;  // which half is being built and drawn: 0 the upper, 1 the lower
@@ -222,12 +226,16 @@ void render_half(Refdef* r) {
 }
 
 
+#ifdef MW2SS_TEST
 float g_viewDir[2][3] = {}, g_viewPos[2][3] = {};  // where each half looks, for the shot log
+#endif
 void hook_scene(Refdef* r) {  // 0x140094257: the end of 0x1400941b0
   auto render = reinterpret_cast<void (*)(Refdef*)>(va(0x1400ca4b0));
   static int said = 0;
   if (said < 3) said++, logf("view: %d %d %d x %d, tan %.3f %.3f, at %.0f %.0f %.0f", r->x, r->y, r->w, r->h, r->tanX, r->tanY, r->pos[0], r->pos[1], r->pos[2]);
+#ifdef MW2SS_TEST
   memcpy(g_viewDir[g_pass & 1], r->axis, 12), memcpy(g_viewPos[g_pass & 1], r->pos, 12);
+#endif
   if (!g_split) return render(r);
   const Refdef was = *r;
   r->h = was.h / 2;
@@ -497,7 +505,7 @@ enum : uint32_t {
 constexpr uintptr_t kP1Ps = 0x140422440;       // player 1's playerState on the client
 constexpr uintptr_t kGentities = 0x140d9e070;  // 0x2a0 each; +0xb0 in use, +0x108 gclient, which begins with the playerState
 uintptr_t p2_ps() {  // real address, 0 while there is no player 2
-  if (at<int>(0x140533cb8) != 6 || !at<uint8_t>(kGentities + 0x2a0 + 0xb0) || at<int>(0x1419ada98 + 0x1678) != 4) return 0;
+  if (!g_local || at<int>(0x140533cb8) != 6 || !at<uint8_t>(kGentities + 0x2a0 + 0xb0) || at<int>(0x1419ada98 + 0x1678) != 4) return 0;
   const uintptr_t ps = at<uintptr_t>(kGentities + 0x2a0 + 0x108);
   return ps && mem<int>(ps, 0xaca4) == 2 ? ps : 0;
 }
@@ -560,7 +568,9 @@ void pads_assign() {
       if (there[i] && i != g_pads[1 - k].slot) g_pads[k].slot = i, logf("player %d: %s %d", k + 1, i == 4 ? g_hid.name : "XInput slot", i);
   }
 }
+#ifdef MW2SS_TEST
 struct Fake { bool on = false; XPad pad{}; DWORD until = 0; } g_fake[2];
+#endif
 void p2_push_cmd(const UserCmd& c);
 extern float g_p2View[3];
 extern bool g_p2Angles;
@@ -572,11 +582,13 @@ void pads_poll() {
   if (!scan || GetTickCount() - scan > 1000) scan = GetTickCount() | 1, pads_assign();
   for (Pad& p : g_pads) {
     p.on = pad_read(p.slot, p.now);
+#ifdef MW2SS_TEST
     if (Fake& f = g_fake[&p - g_pads]; f.on) {  // "!pad"
       if (f.until && int(GetTickCount() - f.until) >= 0) f.pad = XPad{}, f.until = 0;
       p.on = true;
       p.now = f.pad;
     }
+#endif
     if (!p.on) p.now = XPad{};
     p.held &= p.now.buttons;
     p.b = p.now.buttons & ~p.held;
@@ -742,6 +754,9 @@ void p1_buttons() {  // once per picture, before the game builds the command
   static WORD down = 0;  // told to the game
   static bool fire = false, aim = false, menuWas = false;
   const bool menu = menu_has_input(), match = at<int>(0x140533cb8) == 6, play = match && !menu;
+  static bool playWas = false;
+  if (play && !playWas) game_key(2, 1100), game_key(14, 1101), game_key(10, 1003);  // released while the match was loading: fire, aim, sprint
+  playWas = play;
   const bool fireNow = play && p.now.rt > (fire ? 20 : 40), aimNow = play && p.now.lt > (aim ? 20 : 30);
   for (int i = 0; i < int(sizeof kKeys / sizeof *kKeys); i++) {
     const WORD b = kKeys[i].button;
@@ -1095,6 +1110,7 @@ void hook_pull_input() {  // 0x140173f0e and 0x1401745b6: the server part takes 
   LeaveCriticalSection(&g_p2.lock);
 }
 
+#ifdef MW2SS_TEST
 // ---- finding out what shots do ("!shots 1", "!aim PLAYER MS") ----
 uintptr_t server_ps(int player);
 int g_shots = 0;  // lines left
@@ -1197,9 +1213,15 @@ void test_aim() {  // looks at the nearest soldier
   else at<float>(0x140533d14) = norm180(pitch - at<float>(0x140535d98)), at<float>(0x140533d18) = norm180(yaw - at<float>(0x140535d9c));
 }
 
+#endif
+void settings_input();
+void settings_draw();
 void input_frame() {  // in hook_frame, before the picture is made
   pads_poll();
+  settings_input();
+#ifdef MW2SS_TEST
   test_aim();
+#endif
   p1_buttons();
   p2_frame();
 }
@@ -1209,8 +1231,10 @@ bool install_input() {
   bool ok = true;
   auto h = [&](uintptr_t site, uintptr_t was, auto* f) { ok = patch_call(site, was, reinterpret_cast<void*>(f)) && ok; };
   h(0x1400d0583, 0x1400cfcf0, hook_p1_mouse);
+#ifdef MW2SS_TEST
   for (const uintptr_t s : {0x140159630ull, 0x14015982eull, 0x140159999ull, 0x140159ae4ull}) h(s, 0x14015ac60, hook_bullet_trace);
   h(0x14015a729, 0x140167d30, hook_damage);
+#endif
   h(0x1400d053c, 0x1400cff70, hook_p1_remote);
   h(0x1400bd2c5, 0x14006a570, hook_aim_targets);
   h(0x140173f0e, 0x14015ce10, hook_pull_input);
@@ -1229,9 +1253,22 @@ constexpr Region kOwn[] = {
     {0x141381f50, 0x4},      // object numbers 0x800 and 0x801 of the two hands
     {0x14043c8b0, 0x2bc0},   // per weapon: gloves, knife, rocket, names (200 x 0x38)
     {0x1403cf180, 0xe80},    // aim assist
+    {0x1403fea60, 0x404},    // text in the middle ("cp")
+    {0x1403fee68, 0x14},     // black fade ("scr_fade")
+    // message windows 0, 1, 3 (messages, objectives); window 2 has the subtitles, which are for both
+    {0x14052d348, 0x1000},   // texts of 0, 1
+    {0x14052eb48, 0x880},    // text of 3; windows 0, 1
+    {0x14052f408, 0x280},    // window 3; lines of 0, 1
+    {0x14052f7a8, 0x1e0},    // lines of 3; times of 0, 1
+    {0x14052f9e8, 0x60},     // times of 3
     {0x1403efcc8, 0x1c},     // blur after a hit: running time, from, to, now (last one: p2_begin empties it)
 };
-constexpr uint32_t kOwnSize = 0x2fb90 + 0x40 + 0x4 + 0x2bc0 + 0xe80 + 0x1c;
+constexpr uint32_t own_size() {
+  uint32_t n = 0;
+  for (const Region& r : kOwn) n += r.size;
+  return n;
+}
+constexpr uint32_t kOwnSize = own_size();
 // Written while a view is built, but meant for player 1's controls: put back after player 2's half.
 constexpr Region kKeep[] = {
     {0x140533cc0, 0x60},  // aiming held, stance, weapon wanted, gun offsets, sensitivity, button bits, view angles of the next command
@@ -1249,7 +1286,7 @@ float g_p2View[3] = {};
 
 uintptr_t server_ps(int player) { return at<uintptr_t>(0x140d96e70) + uintptr_t(player) * kClientSize; }
 bool two_players() {
-  return at<int>(0x140533cb8) == 6 && at<uint8_t>(0x14052fb5c) && at<int>(0x1403c3eb0) == 2 && at<uintptr_t>(0x140d96e70) &&
+  return g_local && at<int>(0x140533cb8) == 6 && at<uint8_t>(0x14052fb5c) && at<int>(0x1403c3eb0) == 2 && at<uintptr_t>(0x140d96e70) &&
          *reinterpret_cast<int*>(server_ps(1) + kPsSize) == 2;  // connected
 }
 void swap_own() {
@@ -1265,35 +1302,89 @@ void hook_build_snapshot() {
   reinterpret_cast<void (*)()>(va(0x140234540))();
   if (!two_players()) return;
   memcpy(g_ps2, reinterpret_cast<void*>(server_ps(1)), kPsSize);
+  static int armsWas[2] = {-1, -1}, gunWas[2] = {-1, -1};
+  for (int p = 0; p < 2; p++)
+    if (const int arms = mem<int>(server_ps(p), 0x104), gun = mem<int>(server_ps(p), 0x2b4); arms != armsWas[p] || gun != gunWas[p])
+      logf("player %d: arms %d, weapon %d, level time %d", p + 1, armsWas[p] = arms, gunWas[p] = gun, at<int>(0x140d96ec8));
   g_ps2New = true;
 }
 
-// Commands of the server for player 2 (weapon switch, messages), taken at 0x1402349aa just before the game empties the list.
-char g_cmds[32][1024];
-int g_cmdCount = 0;
-void hook_before_snapshot() {
-  reinterpret_cast<void (*)()>(va(0x140174e50))();
-  if (!two_players()) return;
-  const uint8_t* list = reinterpret_cast<uint8_t*>(va(0x1419ada9c)) + 0x1678;  // {used, last, taken, text[0x1000], offset[128]}
-  const int last = *reinterpret_cast<const int*>(list + 4), taken = *reinterpret_cast<const int*>(list + 8);
-  for (int n = taken + 1; n <= last && g_cmdCount < 32; n++) {
-    const int off = *reinterpret_cast<const int*>(list + 0x100c + (n & 127) * 4);
-    if (off < 0 || off >= 0x1000) continue;
-    snprintf(g_cmds[g_cmdCount++], sizeof g_cmds[0], "%s", reinterpret_cast<const char*>(list + 0xc + off));
+bool g_logOrders = false;  // "!orders 1"
+// Orders of the mission to player 2. The server part queues them only for players of this machine (slots of type 2), so none for
+// player 2: they are taken where they are sent. "all": the order goes to both players.
+struct P2Order { bool all; char text[1024]; };
+P2Order g_orders[64];
+int g_orderCount = 0;
+int g_p2Hud = -1;         // hud_drawHUD ordered for player 2 alone; -1 as the setting says
+bool g_p1HudOwn = false;  // the setting was ordered for player 1 alone
+bool order_is(const char* text, const char* word) {
+  const size_t n = strlen(word);
+  return !strncmp(text, word, n) && (!text[n] || text[n] == ' ');
+}
+bool p2_wants(const char* t, bool all) {
+  if (order_is(t, "cs")) {  // config strings are shared, but the client game keeps these in a form of its own: objectives, targets, compass
+    if (!g_cg2) return false;  // player 2's copy is made of player 1's, which has them
+    const int n = atoi(t + 3);
+    return n == 9 || n == 0xb || (n >= 0x10 && n < 0x30) || (n >= 0x50 && n < 0x70) || (n >= 0x890 && n <= 0x892);
   }
+  if (order_is(t, "ls") || order_is(t, "ls_stop")) return !all;  // sounds "in the ear" for both: player 1 has started them
+  for (const char* w : {"sw", "cp", "gm", "gmb", "obj_update", "obj_complete", "obj_failed", "opendeadscreen", "closedeadscreen", "scr_blur", "clear_blur", "scr_fade", "watersheeting",
+                        "offhand", "showViewModel", "hideViewModel", "ret_lock_on", "visionset_naked", "visionset_night", "visionset_missilecam", "visionset_thermal", "visionset_pain",
+                        "menu_show_notify"})
+    if (order_is(t, w)) return true;
+  // Not for player 2: s, mu_*, snd_*, eq*, reverb, channel volumes, amp (one pair of speakers), fog, time_slow, phys_grav (one world), menus,
+  // give_achievement, gamesave*, openvictoryscreen (one screen, player 1's progress).
+  return false;
+}
+void take_order(uintptr_t client, const char* text, bool all) {
+  static char ear[128] = "";
+  static int earAt = -1;
+  if (!text || !g_local) return;  // also while the map loads or restarts: its scripts begin there
+  const int now = at<int>(0x140d96ec8);
+  const bool two = client == va(0x1419af110), hud = order_is(text, "setclientdvar") && strstr(text, "hud_drawHUD");
+  if (hud) {
+    const char* v = strrchr(text, ' ');
+    const bool on = v && !strchr(v, '0');
+    if (!two) g_p1HudOwn = !all;
+    else g_p2Hud = all ? -1 : on;
+    return;
+  }
+  if (!two) {
+    if (!all && order_is(text, "ls")) snprintf(ear, sizeof ear, "%s", text), earAt = now;
+    return;
+  }
+  if (!p2_wants(text, all)) {
+    static int told = 0;
+    if (!all && !order_is(text, "s") && !order_is(text, "cs") && told++ < 40) logf("order for player 2 left out: %.100s", text);
+    return;
+  }
+  if (order_is(text, "ls") && now == earAt && !strncmp(text, ear, sizeof ear - 1)) return;  // the same for player 1 just now: once is enough
+  if (g_orderCount >= 64) return logf("too many orders for player 2: %.60s", text);
+  g_orders[g_orderCount].all = all;
+  snprintf(g_orders[g_orderCount++].text, sizeof g_orders[0].text, "%s", text);
+}
+void hook_queue_one(uintptr_t client, const char* text) {  // 0x140233c55: to one player
+  take_order(client, text, false);
+  reinterpret_cast<void (*)(uintptr_t, const char*)>(va(0x140232c30))(client, text);
+}
+void hook_queue_all(uintptr_t client, const char* text) {  // 0x140233c83: to every player, once for each
+  take_order(client, text, true);
+  reinterpret_cast<void (*)(uintptr_t, const char*)>(va(0x140232c30))(client, text);
 }
 void run_p2_commands() {  // player 2's client game is in place
-  for (int i = 0; i < g_cmdCount; i++) {
-    const char* c = g_cmds[i];
-    // for everybody, player 1 has done these: config strings, sounds, the end
-    if (!strncmp(c, "cs ", 3) || !strncmp(c, "s ", 2) || !strncmp(c, "disconnect", 10)) continue;
-    if (!strncmp(c, "give_achievement", 16) || !strncmp(c, "popup", 5) || !strncmp(c, "openmenu", 8) || !strncmp(c, "closemenu", 9) || !strncmp(c, "menu_", 5) ||
-        !strncmp(c, "gamesave", 8) || !strncmp(c, "openvictory", 11)) continue;
+  for (int i = 0; i < g_orderCount; i++) {
+    const char* c = g_orders[i].text;
+    if (order_is(c, "sw")) {  // the weapon goes into player 2's commands, as well
+      EnterCriticalSection(&g_p2.lock);
+      p2_take(atoi(c + 3));
+      LeaveCriticalSection(&g_p2.lock);
+    }
+    if (g_logOrders) logf("player 2 order%s: %.160s", g_orders[i].all ? " (both)" : "", c);
     reinterpret_cast<void (*)(const char*)>(va(0x1401efa80))(c);
     reinterpret_cast<void (*)(int)>(va(0x1400b4890))(0);
     reinterpret_cast<void (*)()>(va(0x1401ef000))();
   }
-  g_cmdCount = 0;
+  g_orderCount = 0;
 }
 
 // The first time: a copy of player 1's client game with player 2's state and no gun yet. Player 1's is in place.
@@ -1319,8 +1410,36 @@ void p2_begin() {
   g_cg2 = true;
   g_ps2New = false;
 }
+// The sound part still has room for two listeners and takes the one nearer to each sound. On PC the second one only serves "amp" orders,
+// within a radius and with a volume of its own; for player 2 it reaches everywhere at full volume.
+bool g_ear2 = false;
+void second_ear_off() {
+  if (g_ear2) reinterpret_cast<void (*)(int)>(va(0x1402384d0))(1);
+  g_ear2 = false;
+}
+void second_ear(int ent, uintptr_t pos, uintptr_t axis, float* vel) {
+  at<int>(0x141a28fd4) = 40000;  // radius, squared as a whole number by the game
+  reinterpret_cast<void (*)(int, int, uintptr_t, uintptr_t, float*)>(va(0x14023db90))(1, ent, pos, axis, vel);
+  g_ear2 = true;
+}
+float hook_second_ear_volume(float* place) {  // 0x1402af58b
+  return g_ear2 ? 1.f : reinterpret_cast<float (*)(float*)>(va(0x140237ba0))(place);
+}
+int g_slotsWas[2][3], g_newSnapWas = 0;
+uint8_t g_keepWas[0x64];
+void p2_put_back() {  // end of player 2's half; also after an error, for which the game jumps out of the picture
+  if (!g_inP2) return;
+  for (int i = 0; i < 2; i++) memcpy(reinterpret_cast<void*>(va(kSlots + i * kSlotSize)), g_slotsWas[i], 12);
+  at<int>(0x14051debc) = g_newSnapWas;
+  swap_own();
+  uint8_t* k = g_keepWas;
+  for (const Region& r : kKeep) memcpy(reinterpret_cast<void*>(va(r.at)), k, r.size), k += r.size;
+  g_inP2 = false;
+  g_pass = 0;
+}
 void p2_forget() {  // before 0x1400a92b0 (call at 0x1400ca79d) and on a new map: frees player 2's gun
-  if (g_cg2 && !g_inP2) {
+  p2_put_back();
+  if (g_cg2) {
     swap_own();
     for (int hand = 0; hand < 2; hand++) {
       reinterpret_cast<void (*)(int, int)>(va(0x1401feee0))(0x800 + hand, 0);
@@ -1330,7 +1449,10 @@ void p2_forget() {  // before 0x1400a92b0 (call at 0x1400ca79d) and on a new map
     swap_own();
   }
   g_cg2 = g_ps2New = false;
-  g_cmdCount = 0;
+  g_orderCount = 0;
+  g_p2Hud = -1;
+  g_p1HudOwn = false;
+  second_ear_off();
 }
 void hook_cg_shutdown() {
   p2_forget();
@@ -1370,6 +1492,12 @@ void p2_snapshot(int time, int frame, float between, const uintptr_t* snaps) {
   // State, camera and body from the server's last word; 0x1400b2330 then runs the commands that are newer. The slots are swapped
   // already, so this is about player 2.
   reinterpret_cast<void (*)(int)>(va(0x1400b28b0))(0);
+  // The arms, for every weapon player 2 has by now. The game does it when a player joins (0x1400b8a20); a gun without arms
+  // ends it with an error.
+  if (const int arms = at<int>(kPs + 0x104); arms > 0) {
+    const auto name = reinterpret_cast<uintptr_t (*)(int)>(va(0x1400ca1e0))(arms + 0x897);
+    reinterpret_cast<void (*)(int, uintptr_t)>(va(0x1400c5880))(0, reinterpret_cast<uintptr_t (*)(uintptr_t)>(va(0x140012ad0))(name));
+  }
 }
 
 // Registered weapons: player 1's list grows during the mission, and an event of an unregistered weapon ends the game.
@@ -1380,12 +1508,6 @@ void share_weapons() {
     if (!*reinterpret_cast<int*>(mine + 0x1c) && *reinterpret_cast<int*>(theirs + 0x1c)) memcpy(mine, theirs, 0x38);
 }
 
-// The server part queues commands only for players of this machine, so none for player 2. Here: the blur after a hit.
-void hook_queue_cmd(uintptr_t client, const char* text) {  // 0x140233c55, 0x140233c83
-  if (client == va(0x1419af110) && text && two_players() && g_cmdCount < 32 && (!strncmp(text, "scr_blur ", 9) || !strncmp(text, "clear_blur", 10)))
-    snprintf(g_cmds[g_cmdCount++], sizeof g_cmds[0], "%s", text);
-  reinterpret_cast<void (*)(uintptr_t, const char*)>(va(0x140232c30))(client, text);
-}
 // The game takes the width of the blur from the height of the whole screen: twice as much of a half as of the full picture.
 void hook_blur(float radius, int target, uint64_t unused, uintptr_t view) {  // 0x140048908
   const int whole = at<int>(0x144113724), mine = *reinterpret_cast<int*>(view + 0x16c);
@@ -1456,6 +1578,7 @@ void hook_after_halves() {  // 0x1400d5934: from here on things are drawn over t
   if (said < 2) said++, logf("menu over both halves: %d of the HUD's menus open", at<int>(kHudMenus + 0x1438) - left);
   reinterpret_cast<void (*)(int)>(va(0x14024d540))(0);
   reinterpret_cast<void (*)()>(va(0x1400dad20))();
+  settings_draw();
 }
 
 // The whole match frame. Replaces hook_active_frame.
@@ -1480,19 +1603,18 @@ void hook_active_frame(int lc, int a, int b) {  // 0x1400d58fa
   reinterpret_cast<void (*)(uintptr_t)>(va(0x1400301e0))(va(0x140030930));
   // All models of the first half are still listed, player 2's own body among them. The second half lists everything again.
   if (!(g_try & 16)) reinterpret_cast<void (*)()>(va(0x140007b60))();
-  uint8_t keep[0x64], *k = keep;
+  uint8_t* k = g_keepWas;
   for (const Region& r : kKeep) memcpy(k, reinterpret_cast<void*>(va(r.at)), r.size), k += r.size;
   const int time = at<int>(0x140422434), step = at<int>(0x140422430);
   const float between = at<float>(0x14042242c);
   const uintptr_t snaps[2] = {at<uintptr_t>(0x14040cac0), at<uintptr_t>(0x14040cac8)};
-  const int newSnap = at<int>(0x14051debc);
+  g_newSnapWas = at<int>(0x14051debc);
+  for (int i = 0; i < 2; i++) memcpy(g_slotsWas[i], reinterpret_cast<void*>(va(kSlots + i * kSlotSize)), 12);
   share_weapons();
   swap_own();
   g_inP2 = true;
   g_pass = 1;
   // As on the computer of a co-op guest: slot 1 is the player at this machine, slot 0 the one far away.
-  int slots[2][3];
-  for (int i = 0; i < 2; i++) memcpy(slots[i], reinterpret_cast<void*>(va(kSlots + i * kSlotSize)), 12);
   at<int>(kSlots) = 1;
   at<int>(kSlots + kSlotSize) = 2;
   at<int>(kSlots + kSlotSize + 8) = 0;
@@ -1509,13 +1631,7 @@ void hook_active_frame(int lc, int a, int b) {  // 0x1400d58fa
   }
   reinterpret_cast<void (*)(uintptr_t)>(va(0x1400301e0))(va(0x140030930));
 
-  for (int i = 0; i < 2; i++) memcpy(reinterpret_cast<void*>(va(kSlots + i * kSlotSize)), slots[i], 12);
-  at<int>(0x14051debc) = newSnap;
-  swap_own();
-  k = keep;
-  for (const Region& r : kKeep) memcpy(reinterpret_cast<void*>(va(r.at)), k, r.size), k += r.size;
-  g_inP2 = false;
-  g_pass = 0;
+  p2_put_back();
   // Skeletons are kept relative to the eye they were made for: the next one to ask (aim assist) makes them anew.
   reinterpret_cast<void (*)()>(va(0x1400d4a10))();
 }
@@ -1528,7 +1644,8 @@ void hook_entity_anims(uintptr_t object, uint8_t notify) {  // the animations mo
   if (!g_inP2) reinterpret_cast<void (*)(uintptr_t, uint8_t)>(va(0x14009d8b0))(object, notify);
 }
 void hook_listener(int lc, int ent, uintptr_t pos, uintptr_t axis, float* vel) {
-  if (!g_inP2) reinterpret_cast<void (*)(int, int, uintptr_t, uintptr_t, float*)>(va(0x14023db90))(lc, ent, pos, axis, vel);
+  if (g_inP2) return second_ear(ent, pos, axis, vel);
+  reinterpret_cast<void (*)(int, int, uintptr_t, uintptr_t, float*)>(va(0x14023db90))(lc, ent, pos, axis, vel);
 }
 void hook_reverb_off(int channel, int fade) {
   if (!g_inP2) reinterpret_cast<void (*)(int, int)>(va(0x1402381a0))(channel, fade);
@@ -1591,8 +1708,13 @@ void hud_place(float scale) {
   p[0x1a] = left > 0 ? left : 0;
 }
 void hook_draw_hud(int lc) {
+  static uintptr_t show = 0;  // the menus of the HUD ask for this setting by its name
+  if (!show) show = reinterpret_cast<uintptr_t (*)(const char*)>(va(0x14026bdf0))("hud_drawHUD");
+  const uint8_t was = show ? mem<uint8_t>(show, 0x10) : 0;
+  if (g_split && g_inP2 && show && (g_p2Hud >= 0 || g_p1HudOwn)) mem<uint8_t>(show, 0x10) = g_p2Hud != 0;
   if (g_split) hud_place(g_hudScale);
   reinterpret_cast<void (*)(int)>(va(0x140093ac0))(lc);
+  if (show) mem<uint8_t>(show, 0x10) = was;
   if (g_split) reinterpret_cast<void (*)()>(va(0x1400db060))();  // the whole screen again: the game's own call
 }
 // Crosshair with the scope (480 units high: exactly the half), and the grenade arrows around it.
@@ -1616,9 +1738,11 @@ void hook_subtitle(int lc, const char* text, int ms, int width) {  // 0x1400a971
 }
 
 void hook_bodies(int lc) {  // 0x1400bcc9c
+#ifdef MW2SS_TEST
   static int said = 0;
   if (g_inP2 && said++ < 3)
     for (int i = 0; i < 2; i++) logf("body %d: %.0f %.0f %.0f flags %x eflags %x", i, at<float>(0x140441088 + i * 0x1a8), at<float>(0x14044108c + i * 0x1a8), at<float>(0x140441090 + i * 0x1a8), at<uint32_t>(0x1404411fc + i * 0x1a8), at<uint32_t>(0x14044115c + i * 0x1a8));
+#endif
   if (g_try & (g_inP2 ? 1 : 2)) return;
   reinterpret_cast<void (*)(int)>(va(0x1400b0680))(lc);
 }
@@ -1636,6 +1760,259 @@ void hook_gun_effect(uintptr_t fx, uint32_t object, uint32_t tag) {  // calls of
   if (!gun || !fx || !reinterpret_cast<uint8_t (*)(uintptr_t, uintptr_t, uint32_t, float*, float*)>(va(0x14009d610))(va(object & 1 ? 0x14043b688 : 0x14043b618), gun, tag, axis, at3)) return;
   reinterpret_cast<void (*)(int, uintptr_t, int, float*, float*, uint32_t, uint8_t)>(va(0x14011a150))(0, fx, at<int>(0x14051dca8), at3, axis, 0x7ff, 0);
 }
+// ---- Controller buttons as pictures ----
+// Anywhere in a text, "\x01" and a letter stand for a button. The game's text drawing (0x14000d0f0) and measuring
+// (0x140009b30) are hooked: they leave room for it, and it is drawn there from small rectangles.
+//   PlayStation: a cross, b circle, c square, d triangle; Xbox: A B C(X) D(Y)
+//   e L1, f R1, g L2, h R2, i LB, j RB, k LT, l RT, m L3, n R3, u/v/w/x D-pad up/down/left/right, y Create, z Back
+void ui_rect(float x, float y, float w, float h, const float* rgba);
+void ui_text(const char* s, float x, float y, float scale, const float* rgba);
+bool detour(uintptr_t fn, const uint8_t* expect, size_t n, void* hook, void** original) {  // the first n bytes: whole instructions, no rip-relative ones
+  auto p = reinterpret_cast<uint8_t*>(va(fn));
+  if (memcmp(p, expect, n) || !g_stubs || g_stubUsed + 64 > 0x1000) return false;
+  auto jump = [](uint8_t* at, uintptr_t to) {
+    const uint8_t jmp[6] = {0xFF, 0x25, 0, 0, 0, 0};
+    memcpy(at, jmp, 6);
+    memcpy(at + 6, &to, 8);
+  };
+  uint8_t *old = g_stubs + g_stubUsed, *stub = old + 48;
+  g_stubUsed += 64;
+  memcpy(old, p, n);
+  jump(old + n, uintptr_t(p) + n);
+  jump(stub, uintptr_t(hook));
+  *original = old;  // before the jump: the game may call it at once
+  const int32_t rel = int32_t(intptr_t(stub) - (intptr_t(p) + 5));
+  DWORD was;
+  VirtualProtect(p, n, PAGE_EXECUTE_READWRITE, &was);
+  p[0] = 0xE9;
+  memcpy(p + 1, &rel, 4);
+  for (size_t i = 5; i < n; i++) p[i] = 0x90;
+  VirtualProtect(p, n, was, &was);
+  FlushInstructionCache(GetCurrentProcess(), p, n);
+  return true;
+}
+struct ButtonRun { uint8_t x, y, w, h; float rgba[4]; };
+struct ButtonPic { char id = 0; int size = 0, n = 0; ButtonRun* runs = nullptr; };
+float button_aspect(char id) { return strchr("efghijkl", id) ? 1.55f : strchr("yzs", id) ? 2.6f : id == 'o' ? 3.f : 1.f; }
+const char* button_label(char id) {
+  static const struct { char id; const char* text; } labels[] = {
+      {'A', "A"}, {'B', "B"}, {'C', "X"}, {'D', "Y"}, {'e', "L1"}, {'f', "R1"}, {'g', "L2"}, {'h', "R2"}, {'i', "LB"}, {'j', "RB"},
+      {'k', "LT"}, {'l', "RT"}, {'m', "L3"}, {'n', "R3"}, {'y', "CREATE"}, {'z', "BACK"},
+      {'s', "START"}, {'o', "OPTIONS"}, {'q', "L"}};
+  for (const auto& l : labels)
+    if (l.id == id) return l.text;
+  return nullptr;
+}
+bool button_sample(char id, float u, float v, float* c) {  // u, v: -1..1 over the height; color at that point
+  auto set = [&](float r, float g, float b, float a) { c[0] = r; c[1] = g; c[2] = b; c[3] = a; return true; };
+  const float au = fabsf(u), av = fabsf(v), r = sqrtf(u * u + v * v);
+  if (strchr("uvwx", id)) {  // D-pad with one arm lit
+    if (!((au < 0.32f && av < 0.95f) || (av < 0.32f && au < 0.95f))) return false;
+    const bool lit = id == 'u' ? v < -0.32f : id == 'v' ? v > 0.32f : id == 'w' ? u < -0.32f : u > 0.32f;
+    return lit ? set(1, 1, 1, 1) : set(0.35f, 0.36f, 0.4f, 0.9f);
+  }
+  const float asp = button_aspect(id);
+  if (asp > 1.f) {  // shoulder buttons and others: a rounded plate
+    const float qx = au - (asp - 0.4f), qy = av - 0.45f;
+    const float d = sqrtf((qx > 0 ? qx * qx : 0) + (qy > 0 ? qy * qy : 0));
+    if (d > 0.4f) return false;
+    return d > 0.27f ? set(0.82f, 0.84f, 0.88f, 0.95f) : set(0.09f, 0.1f, 0.13f, 0.9f);
+  }
+  if (r > 0.98f) return false;
+  switch (id) {
+    case 'a': if (au < 0.46f && av < 0.46f && (fabsf(u - v) < 0.19f || fabsf(u + v) < 0.19f)) return set(0.49f, 0.72f, 1.f, 1); break;
+    case 'b': if (fabsf(r - 0.43f) < 0.095f) return set(1.f, 0.38f, 0.38f, 1); break;
+    case 'c': { const float m = au > av ? au : av; if (m > 0.27f && m < 0.45f) return set(0.95f, 0.55f, 0.8f, 1); break; }
+    case 'd': { const float w = v - 0.08f, e = 0.866f * au - 0.5f * w, m = w > e ? w : e; if (m > 0.13f && m < 0.31f) return set(0.3f, 0.9f, 0.65f, 1); break; }
+  }
+  return r > 0.86f ? set(0.62f, 0.64f, 0.7f, 0.95f) : set(0.09f, 0.1f, 0.13f, 0.9f);
+}
+const ButtonPic& button_pic(char id, int size) {
+  static ButtonPic cache[40];
+  static int next = 0;
+  for (const auto& p : cache)
+    if (p.id == id && p.size == size) return p;
+  ButtonPic& p = cache[next++ % 40];
+  free(p.runs);
+  p = ButtonPic{};
+  p.id = id;
+  p.size = size;
+  const int h = size, w = int(size * button_aspect(id) + 0.5f);
+  p.runs = static_cast<ButtonRun*>(malloc(sizeof(ButtonRun) * size_t(w * h)));
+  if (!p.runs) return p;
+  for (int y = 0; y < h; y++) {
+    const int row = p.n;
+    for (int x = 0; x < w; x++) {
+      float sum[4] = {};
+      for (int s = 0; s < 16; s++) {
+        float c[4];
+        const float u = ((x + (s % 4 + 0.5f) / 4) / w * 2 - 1) * button_aspect(id), v = (y + (s / 4 + 0.5f) / 4) / h * 2 - 1;
+        if (!button_sample(id, u, v, c)) continue;
+        for (int k = 0; k < 3; k++) sum[k] += c[k] * c[3];
+        sum[3] += c[3];
+      }
+      if (sum[3] < 0.8f) continue;
+      float c[4];
+      for (int k = 0; k < 3; k++) c[k] = floorf(sum[k] / sum[3] * 24 + 0.5f) / 24;
+      c[3] = floorf(sum[3] / 16 * 16 + 0.5f) / 16;
+      ButtonRun* last = p.n > row ? &p.runs[p.n - 1] : nullptr;
+      if (last && last->x + last->w == x && !memcmp(last->rgba, c, sizeof c)) {
+        last->w++;
+        continue;
+      }
+      ButtonRun& r = p.runs[p.n++];
+      r = {uint8_t(x), uint8_t(y), 1, 1, {c[0], c[1], c[2], c[3]}};
+    }
+    // equal pieces under each other become one
+    int keep = row;
+    for (int i = row; i < p.n; i++) {
+      bool joined = false;
+      for (int j = 0; j < row && !joined; j++) {
+        ButtonRun& a = p.runs[j];
+        if (a.x == p.runs[i].x && a.w == p.runs[i].w && a.y + a.h == y && !memcmp(a.rgba, p.runs[i].rgba, 16)) {
+          a.h++;
+          joined = true;
+        }
+      }
+      if (!joined) p.runs[keep++] = p.runs[i];
+    }
+    p.n = keep;
+  }
+  return p;
+}
+
+using RawText_t = void* (*)(const char* s, int max, void* font, float x, float y, float sx, float sy, float rot, const float* rgba, int style, int cursor, char cursorChar);
+using RawWidth_t = int (*)(const char* s, int max, void* font);
+RawText_t g_origText = nullptr;
+RawWidth_t g_origWidth = nullptr;
+float button_height(void* font) { return mem<int>(uintptr_t(font), 8) * 1.12f; }  // at text scale 1
+void capital_place(void* font, float* middle, float* height) {  // where the font draws its capitals, from the line
+  const uintptr_t glyph = mem<uintptr_t>(uintptr_t(font), 0x20) + ('B' - 0x20) * 0x18;
+  *height = mem<uint8_t>(glyph, 6);
+  *middle = mem<int8_t>(glyph, 3) + *height / 2;
+}
+float button_room(char id, void* font) { return button_height(font) * (button_aspect(id) + 0.12f); }
+int hook_text_width(const char* s, int max, void* font) {  // 0x140009b30
+  if (!s || !strchr(s, '\x01')) return g_origWidth(s, max, font);
+  char part[512];
+  float w = 0;
+  while (*s) {
+    const char* m = strchr(s, '\x01');
+    const size_t n = m ? size_t(m - s) : strlen(s);
+    snprintf(part, sizeof part, "%.*s", int(n < 511 ? n : 511), s);
+    if (part[0]) w += g_origWidth(part, 0, font);
+    if (!m || !m[1]) break;
+    w += button_room(m[1], font);
+    s = m + 2;
+  }
+  return int(w + 0.5f);
+}
+void* hook_text(const char* s, int max, void* font, float x, float y, float sx, float sy, float rot, const float* rgba, int style, int cursor, char cursorChar) {  // 0x14000d0f0
+  if (!s || !strchr(s, '\x01')) return g_origText(s, max, font, x, y, sx, sy, rot, rgba, style, cursor, cursorChar);
+  void* cmd = nullptr;
+  char part[512], color[3] = "";
+  while (*s) {
+    const char* m = strchr(s, '\x01');
+    const size_t n = m ? size_t(m - s) : strlen(s);
+    snprintf(part, sizeof part, "%s%.*s", color, int(n < 500 ? n : 500), s);
+    for (size_t i = 0; i + 1 < n; i++)  // the colour goes on after the picture
+      if (s[i] == '^' && s[i + 1] >= '0' && s[i + 1] <= '9') color[0] = '^', color[1] = s[i + 1];
+    if (n) {
+      cmd = g_origText(part, max, font, x, y, sx, sy, rot, rgba, style, -1, 0);
+      x += g_origWidth(part, 0, font) * sx;
+    }
+    if (!m || !m[1]) break;
+    const char id = m[1];
+    const float h = button_height(font) * sy;
+    float middle, tall;
+    capital_place(font, &middle, &tall);
+    const int size = h < 8 ? 8 : h > 120 ? 120 : int(h + 0.5f);
+    const float left = floorf(x + button_height(font) * sx * 0.06f + 0.5f), top = floorf(y + middle * sy - size / 2.f + 0.5f);
+    const float alpha = rgba ? rgba[3] : 1.f;
+    const ButtonPic& p = button_pic(id, size);
+    for (int i = 0; i < p.n; i++) {
+      const ButtonRun& r = p.runs[i];
+      const float c[4] = {r.rgba[0], r.rgba[1], r.rgba[2], r.rgba[3] * alpha};
+      ui_rect(left + r.x, top + r.y, r.w, r.h, c);
+    }
+    if (const char* label = button_label(id)) {
+      static const float green[3] = {0.45f, 0.9f, 0.35f}, red[3] = {1, 0.38f, 0.33f}, blue[3] = {0.4f, 0.65f, 1}, yellow[3] = {1, 0.85f, 0.25f}, white[3] = {0.95f, 0.96f, 1};
+      const float* t = id == 'A' ? green : id == 'B' ? red : id == 'C' ? blue : id == 'D' ? yellow : white;
+      const float c[4] = {t[0], t[1], t[2], alpha}, k = label[1] ? 0.7f : 1.f;
+      const float w = g_origWidth(label, 0, font) * sx * k;
+      g_origText(label, 0x7fffffff, font, left + (size * button_aspect(id) - w) / 2, top + size / 2.f - middle * sy * k, sx * k, sy * k, 0, c, 0, -1, 0);
+    }
+    x += button_room(id, font) * sx;
+    s = m + 2;
+  }
+  return cmd;
+}
+const char* button_mark(const char* name, bool ps) {  // the picture for a button's name in words; the name itself without the hooks
+  static const struct { const char *name, *ps, *xbox; } marks[] = {
+      {"SQUARE", "\x01""c", "\x01""C"}, {"X", "\x01""c", "\x01""C"}, {"CROSS", "\x01""a", "\x01""A"}, {"A", "\x01""a", "\x01""A"},
+      {"CIRCLE", "\x01""b", "\x01""B"}, {"B", "\x01""b", "\x01""B"}, {"TRIANGLE", "\x01""d", "\x01""D"}, {"Y", "\x01""d", "\x01""D"},
+      {"L1", "\x01""e", "\x01""i"}, {"LB", "\x01""e", "\x01""i"}, {"R1", "\x01""f", "\x01""j"}, {"RB", "\x01""f", "\x01""j"},
+      {"L2", "\x01""g", "\x01""k"}, {"LT", "\x01""g", "\x01""k"}, {"R2", "\x01""h", "\x01""l"}, {"RT", "\x01""h", "\x01""l"},
+      {"L3", "\x01""m", "\x01""m"}, {"LS", "\x01""m", "\x01""m"}, {"R3", "\x01""n", "\x01""n"}, {"RS", "\x01""n", "\x01""n"},
+      {"D-PAD UP", "\x01""u", "\x01""u"}, {"D-PAD DOWN", "\x01""v", "\x01""v"}, {"D-PAD LEFT", "\x01""w", "\x01""w"}, {"D-PAD RIGHT", "\x01""x", "\x01""x"},
+      {"CREATE", "\x01""y", "\x01""z"}, {"BACK", "\x01""y", "\x01""z"}};
+  if (g_origText && g_origWidth)
+    for (const auto& m : marks)
+      if (!strcmp(name, m.name)) return ps ? m.ps : m.xbox;
+  return name;
+}
+bool install_buttons() {
+  static const uint8_t text[] = {0x48, 0x89, 0x6c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x48, 0x89, 0x7c, 0x24, 0x20}, width[] = {0x48, 0x89, 0x4c, 0x24, 0x08};
+  return detour(0x140009b30, width, sizeof width, reinterpret_cast<void*>(hook_text_width), reinterpret_cast<void**>(&g_origWidth)) &&
+         detour(0x14000d0f0, text, sizeof text, reinterpret_cast<void*>(hook_text), reinterpret_cast<void**>(&g_origText));
+}
+
+// ---- settings of each player, changed in the pause menu; read by settings_load ----
+void settings_save() {
+  char path[MAX_PATH + 20];
+  snprintf(path, sizeof path, "%smw2ss.cfg", g_dir);
+  FILE* f = fopen(path, "w");
+  if (!f) return logf("cannot write mw2ss.cfg");
+  fputs("# MW2 Split-Screen. Read when the game starts; delete this file for the standard values.\n"
+        "# sensitivity 1 to 10, invert and aim_assist 0 or 1, hud_size in percent (50 to 200)\n", f);
+  for (int p = 0; p < 2; p++)
+    fprintf(f, "p%d_sensitivity %d\np%d_invert %d\np%d_aim_assist %d\n", p + 1, g_pads[p].sens, p + 1, g_pads[p].invert, p + 1, g_pads[p].assist);
+  fprintf(f, "hud_size %d\n", int(g_hudScale * 100 + 0.5f));
+  fclose(f);
+}
+bool pause_menu_up() { return g_split && at<int>(0x140533cb8) == 6 && (at<uint32_t>(0x140533cb0) & 0x10); }
+void settings_input() {  // once per picture; these buttons do nothing in the game's menus
+  static WORD was[2] = {};
+  bool changed = false;
+  for (int i = 0; i < 2; i++) {
+    Pad& p = g_pads[i];
+    const WORD down = p.now.buttons & ~was[i];
+    was[i] = p.now.buttons;
+    if (!p.on || !pause_menu_up()) continue;
+    if ((down & X_RB) && p.sens < 10) p.sens++, changed = true;
+    if ((down & X_LB) && p.sens > 1) p.sens--, changed = true;
+    if (down & X_Y) p.assist = !p.assist, changed = true;
+    if (down & X_X) p.invert = !p.invert, changed = true;
+  }
+  if (changed) settings_save();
+}
+void settings_draw() {  // over the pause menu, at the bottom of the screen
+  if (!pause_menu_up()) return;
+  const float k = at<int>(0x140548c00) / 720.f, white[4] = {1, 1, 1, 0.9f}, back[4] = {0, 0, 0, 0.55f};
+  ui_rect(30 * k, 636 * k, 700 * k, 62 * k, back);
+  for (int i = 0; i < 2; i++) {
+    const Pad& p = g_pads[i];
+    const bool ps = p.slot == 4;
+    char s[200];
+    if (p.on)
+      snprintf(s, sizeof s, "PLAYER %d:  %s %s look speed %d    %s aim assist %s    %s invert %s", i + 1, button_mark("LB", ps), button_mark("RB", ps), p.sens, button_mark("Y", ps),
+               p.assist ? "on" : "off", button_mark("X", ps), p.invert ? "on" : "off");
+    else
+      snprintf(s, sizeof s, "PLAYER %d:  no controller", i + 1);
+    ui_text(s, 44 * k, (660 + 27 * i) * k, 0.36f * k, white);
+  }
+}
+
 // Hints name the button of the player whose half is drawn.
 const char* button_of(const char* binding, bool ps) {
   static const struct { const char *start, *ps, *xbox; } names[] = {
@@ -1655,14 +2032,13 @@ int hook_key_text(int lc, const char* binding, char* out, int size) {  // calls 
   const Pad& pad = g_pads[g_inP2 ? 1 : 0];
   const char* name = binding && out && size > 0 && (pad.on || g_inP2) ? button_of(binding, pad.slot == 4) : nullptr;
   if (!name) return reinterpret_cast<int (*)(int, const char*, char*, int)>(va(0x14025b980))(lc, binding, out, size);
-  snprintf(out, size_t(size), "%s", name);
+  snprintf(out, size_t(size), "%s", button_mark(name, pad.slot == 4));
   return 1;
 }
 bool install_player2() {
   bool ok = true;
   auto put = [&](uintptr_t site, uintptr_t was, auto* hook) { ok = patch_call(site, was, reinterpret_cast<void*>(hook)) && ok; };
   put(0x140234a44, 0x140234540, hook_build_snapshot);
-  put(0x1402349aa, 0x140174e50, hook_before_snapshot);
   put(0x1400bcc9c, 0x1400b0680, hook_bodies);
   put(0x1400bcc40, 0x1400030d0, hook_own_things);
   put(0x1400ca79d, 0x1400a92b0, hook_cg_shutdown);
@@ -1681,8 +2057,9 @@ bool install_player2() {
                             0x1400ae651ull, 0x1400ae986ull, 0x1400aef30ull})
     put(s, 0x14025b980, hook_key_text);
   put(0x140006356, 0x140093ac0, hook_draw_hud);
-  put(0x140233c55, 0x140232c30, hook_queue_cmd);
-  put(0x140233c83, 0x140232c30, hook_queue_cmd);
+  put(0x140233c55, 0x140232c30, hook_queue_one);
+  put(0x140233c83, 0x140232c30, hook_queue_all);
+  put(0x1402af58b, 0x140237ba0, hook_second_ear_volume);
   put(0x140048908, 0x140061bd0, hook_blur);
   put(0x140094026, 0x140258df0, hook_hud_menus);
   put(0x1400d590f, 0x14024d540, hook_menu);
@@ -2013,7 +2390,7 @@ void lobby_frame() {  // once per picture, before the controllers are read
   }
   if (!strcmp(last, "main_specops")) add_split_button(top);
   const bool page = lobby_page(), two = page || (l.on && !strcmp(last, "levels_challenge"));
-  if (two != g_p2Wanted) {  // player 2 has a controller only while there is a player 2
+  if (two != g_p2Wanted || (!two && (g_p1Keyboard || g_pads[1].slot >= 0))) {  // player 2 has a controller only while there is a player 2
     g_p2Wanted = two;
     if (!two) g_p1Keyboard = false;
     g_pads[1].slot = -1;
@@ -2097,7 +2474,7 @@ void lobby_draw() {  // on the right, below the picture of the mission
     if (l.ready[p]) right("READY", x0 + w0 - 12, y + 27, 0.46f, green);
     else if (p == 0 || (here && !l.chosen)) right(l.chosen ? "Not ready" : p == 0 ? "Choosing a mission" : "Waiting", x0 + w0 - 12, y + 27, 0.36f, grey);
     else if (here) {
-      snprintf(s, sizeof s, "Press %s when ready", ps ? "CROSS" : "A");
+      snprintf(s, sizeof s, "Press %s when ready", button_mark("A", ps));
       right(s, x0 + w0 - 12, y + 27, 0.36f, white);
     }
     y += 44;
@@ -2138,6 +2515,7 @@ bool install_lobby() {
 }
 
 // ---- frame hook and test commands ----
+#ifdef MW2SS_TEST
 void run_line(char* line) {
   logf("command: %s", line);
   if (!strncmp(line, "!views ", 7)) {
@@ -2170,6 +2548,8 @@ void run_line(char* line) {
       if (const uintptr_t m = at<uintptr_t>(kHudMenus + 0x38 + i * 8); m && (mem<int>(m, 0x50) & 4)) logf("hud menu %d %s%s, flags %x %x", i, mem<const char*>(m, 0) ? mem<const char*>(m, 0) : "-", menu_is_open(m) ? " (open)" : "", mem<int>(m, 0x4c), mem<int>(m, 0x50));
     for (int i = 0; i < at<int>(kUiMenus + 0x14c0); i++) logf("open %d %s", i, mem<const char*>(at<uintptr_t>(kUiMenus + 0x1440 + i * 8), 0));
     for (int i = 0; i < at<int>(kHudMenus + 0x14c0); i++) logf("hud open %d %s", i, mem<const char*>(at<uintptr_t>(kHudMenus + 0x1440 + i * 8), 0));
+  } else if (!strncmp(line, "!orders ", 8)) {
+    g_logOrders = atoi(line + 8) != 0;
   } else if (!strncmp(line, "!try ", 5)) {
     g_try = atoi(line + 5);
   } else if (!strncmp(line, "!key ", 5)) {  // !key 13: a key for the menus
@@ -2193,10 +2573,14 @@ void run_line(char* line) {
     reinterpret_cast<void (*)(int, int, const char*)>(va(0x1401ef150))(0, 0, line);
   }
 }
+#endif
 void hook_frame() {  // 0x1400d5b5f: once per frame, before it is drawn
+  p2_put_back();
+  g_pass = 0;
   static DWORD last = 0;
   if (GetTickCount() - last > 100) {
     last = GetTickCount();
+#ifdef MW2SS_TEST
     char path[MAX_PATH + 20];
     snprintf(path, sizeof path, "%smw2ss_cmd.txt", g_dir);
     if (FILE* f = fopen(path, "r")) {
@@ -2208,6 +2592,7 @@ void hook_frame() {  // 0x1400d5b5f: once per frame, before it is drawn
       for (int i = 0; i < n; i++)
         if (lines[i][0]) run_line(lines[i]);
     }
+#endif
     static int state = -1;
     if (const int now = at<int>(0x140533cb8); now != state) logf("connection state %d -> %d", state, now), state = now;
   }
@@ -2221,6 +2606,33 @@ void hook_frame() {  // 0x1400d5b5f: once per frame, before it is drawn
   reinterpret_cast<void (*)()>(va(0x1400d5890))();
 }
 
+// ---- settings: mw2ss.cfg beside this DLL, made with the standard values the first time ----
+void settings_load() {
+  char path[MAX_PATH + 20], line[160], key[32];
+  snprintf(path, sizeof path, "%smw2ss.cfg", g_dir);
+  FILE* f = fopen(path, "r");
+  if (!f) {
+    if ((f = fopen(path, "w"))) {
+      fputs("# MW2 Split-Screen. Read when the game starts; delete this file for the standard values.\n"
+            "# sensitivity 1 to 10, invert and aim_assist 0 or 1, hud_size in percent (50 to 200)\n"
+            "p1_sensitivity 5\np1_invert 0\np1_aim_assist 1\np2_sensitivity 5\np2_invert 0\np2_aim_assist 1\nhud_size 130\n", f);
+      fclose(f);
+    }
+    return;
+  }
+  while (fgets(line, sizeof line, f)) {
+    int v = 0;
+    if (line[0] == '#' || sscanf(line, "%31s %d", key, &v) != 2) continue;
+    if (!strcmp(key, "hud_size") && v >= 50 && v <= 200) g_hudScale = float(v) / 100.f;
+    if (key[0] != 'p' || (key[1] != '1' && key[1] != '2') || key[2] != '_') continue;
+    Pad& p = g_pads[key[1] - '1'];
+    if (!strcmp(key + 3, "sensitivity") && v >= 1 && v <= 10) p.sens = v;
+    if (!strcmp(key + 3, "invert")) p.invert = v != 0;
+    if (!strcmp(key + 3, "aim_assist")) p.assist = v != 0;
+  }
+  fclose(f);
+}
+
 DWORD WINAPI init(void*) {
   g_base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
   GetModuleFileNameA(g_self, g_dir, sizeof g_dir);
@@ -2230,6 +2642,7 @@ DWORD WINAPI init(void*) {
   g_log = fopen(path, "w");
   logf("mw2ss loaded, base %llx", (unsigned long long)g_base);
   AddVectoredExceptionHandler(1, crash_handler);
+  settings_load();
   g_stubs = alloc_near(g_base, 0x1000);
   logf("frame hook: %s", patch_call(0x1400d5b5f, 0x1400d5890, reinterpret_cast<void*>(hook_frame)) ? "ok" : "FAILED");
   logf("frame of the match: %s", patch_call(0x1400d58fa, 0x1400bca00, reinterpret_cast<void*>(hook_active_frame)) ? "ok" : "FAILED");
@@ -2241,6 +2654,7 @@ DWORD WINAPI init(void*) {
   logf("batches of both views: %s", install_lock_batches() ? "ok" : "FAILED");
   logf("shadows for two views: %s", shadows_init() ? "ok" : "off while split");
   logf("controllers: %s", install_input() ? "ok" : "FAILED");
+  logf("button pictures: %s", install_buttons() ? "ok" : "FAILED, names instead");
   logf("player 2 view: %s", install_player2() ? "ok" : "FAILED");
   bool serverHook = true;
   for (const uintptr_t site : {0x1401fc2efull}) serverHook = patch_call(site, 0x140233190, reinterpret_cast<void*>(hook_sv_frame)) && serverHook;
