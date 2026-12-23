@@ -2329,7 +2329,7 @@ void hook_flash(int lc) {  // 0x1400bd427
   const int start = at<int>(0x14043b5b0), length = at<int>(0x14043b5b4), left = start + length - at<int>(0x140422434);
   const uintptr_t kind = at<uintptr_t>(0x14043b5a8);
   if (!start || length < 1 || left < 1 || !kind) return;
-  const int fade = mem<int>(kind, 8) > 0 ? mem<int>(kind, 8) : 1;
+  const int fade = mem<int>(kind, 0xc) > 0 ? mem<int>(kind, 0xc) : 1;  // as the frozen picture of player 1; their white alone (8) fades sooner
   const float white[4] = {1, 1, 1, left >= fade ? 1.f : float(left) / float(fade)};
   ui_rect(0, 0, float(at<int>(0x140548bfc)), float(at<int>(0x140548c00)), white);
 }
@@ -2624,6 +2624,36 @@ void local_stop() {  // back at the menus
 bool g_god = false;  // "!god 1"
 int g_killAll = 0;   // "!killall PLAYER": every enemy, by this player's hand
 int g_hurt = 0;      // "!hurt PLAYER": goes down
+int g_flash = 0;     // "!flash PLAYER": as by an enemy's flash grenade
+int g_flashTell = 0, g_flashWas = 0, g_flashAt = 0;  // whose flash to look for afterwards, start of their last one, level time of the command
+// What the game does for each entity near a flash grenade (0x1401688e0 calls 0x140166be0): checks distance and sight, then notifies
+// "flashbang" with place, nearness, angle, thrower and team. The mission's own script (flashMonitor) works out the seconds and orders
+// the shellshock "flashbang". Nobody downed is flashed; other soldiers are left alone, except those the script flashes along.
+void flash_player() {
+  const int p = g_flash - 1;
+  g_flash = 0;
+  const uintptr_t e = va(kGentities) + uintptr_t(p) * 0x2a0, ps = server_ps(p);
+  float at[3];
+  reinterpret_cast<void (*)(uintptr_t, float*)>(va(0x14015ef40))(ps, at);  // the eye
+  const float yaw = mem<float>(ps, 0x10c) / 57.29578f;
+  at[0] += 30 * cosf(yaw), at[1] += 30 * sinf(yaw);
+  g_flashWas = mem<int>(ps, 0x470), g_flashTell = p + 1, g_flashAt = ::at<int>(0x140d96ec8);
+  reinterpret_cast<void (*)(uintptr_t, float*, float, float, uintptr_t, int)>(va(0x140166be0))(e, at, 1000.f, 300.f, 0, 1);  // no thrower, team 1 (axis)
+  logf("flash for player %d at %.0f %.0f %.0f", p + 1, at[0], at[1], at[2]);
+}
+void tell_flash() {  // +0x46c number of the shellshock, +0x470 start, +0x474 length in ms: the client half reads the same places
+  const uintptr_t ps = server_ps(g_flashTell - 1);
+  const int now = at<int>(0x140d96ec8), start = mem<int>(ps, 0x470);
+  if (start == g_flashWas && now >= g_flashAt && now - g_flashAt < 500) return;
+  if (start == g_flashWas) {
+    logf("flash: the script did not answer (player %d downed, wall between, or not two living players)", g_flashTell);
+  } else {
+    char name[64] = "";
+    reinterpret_cast<void (*)(int, char*, int)>(va(0x140232190))(0xeb7 + mem<int>(ps, 0x46c), name, sizeof name);
+    logf("flash: player %d has shellshock %d '%s' from %d for %d ms, level time %d", g_flashTell, mem<int>(ps, 0x46c), name, start, mem<int>(ps, 0x474), now);
+  }
+  g_flashTell = 0;
+}
 void hurt_player() {
   const uintptr_t e = va(kGentities) + uintptr_t(g_hurt - 1) * 0x2a0;
   g_hurt = 0;
@@ -2651,6 +2681,8 @@ void hook_sv_frame(int msec) {  // also runs while the game waits for a guest to
 #ifdef MW2SS_TEST
     if (g_killAll && two_players() && !at<uint8_t>(0x14192d7e3)) kill_all();
     if (g_hurt && two_players()) hurt_player();
+    if (g_flashTell && two_players()) tell_flash();
+    if (g_flash && two_players() && !at<uint8_t>(0x14192d7e3)) flash_player();
     for (int p = 0; p < 2 && g_god && two_players(); p++) mem<int>(server_ps(p), 0x14c) = mem<int>(va(kGentities) + uintptr_t(p) * 0x2a0, 0x164) = 100;
 #endif
     at<uint8_t>(0x140545834) = 1;  // player 2 has loaded
@@ -3079,6 +3111,8 @@ void run_line(char* line) {
     g_logOrders = atoi(line + 8) != 0;
   } else if (!strncmp(line, "!hurt ", 6)) {
     g_hurt = atoi(line + 6) == 2 ? 2 : 1;
+  } else if (!strncmp(line, "!flash ", 7)) {
+    g_flash = atoi(line + 7) == 2 ? 2 : 1;
   } else if (!strncmp(line, "!killall ", 9)) {
     g_killAll = atoi(line + 9) == 1 ? 1 : 2;
   } else if (!strncmp(line, "!god ", 5)) {

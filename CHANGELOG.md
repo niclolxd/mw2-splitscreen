@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A flashbang blinds player 2 as fully as player 1, and only their half.
 - Pistols: quick shots count even when the trigger is not let all the way up. Some were lost before, for both players.
 - Player 2 turns as slowly as player 1 with the zoom of the AC-130, on mounted guns, when stunned and when down.
 - Player 2 sees the objectives while holding BACK (PlayStation: Create), like player 1.
