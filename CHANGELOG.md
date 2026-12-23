@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Thermal pictures (AC-130, Predator) are no longer smeared for player 1 in split screen.
+- The countdown in the lobby could be skipped, and a mission could be broken off right at the start, both by chance.
 - Player 2 has the same gun after reviving as before.
 - Player 2 hears and feels the Predator missile speed up. The camera of the other player no longer shakes with it.
 - The pictures of the d-pad are no longer cut off at the bottom.

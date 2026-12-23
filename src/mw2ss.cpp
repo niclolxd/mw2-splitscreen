@@ -473,6 +473,11 @@ void stick2(SHORT sx, SHORT sy, float dead, float& x, float& y) {
   y *= k;
 }
 
+// The time for "since when", never 0. (Not "| 1": that can lie a millisecond ahead, and the difference is huge then.)
+DWORD tick() {
+  const DWORD t = GetTickCount();
+  return t ? t : 1;
+}
 float norm180(float a) {
 
   while (a > 180) a -= 360;
@@ -557,7 +562,7 @@ bool hid_is_double() {
   for (int i = 0; i < 4; i++) {
     if (!hid.buttons || !pad_read(i, x)) continue;
     if (x.buttons != hid.buttons) {  // for a moment: one is read later than the other. Longer: another player's pad
-      const DWORD t = GetTickCount() | 1;
+      const DWORD t = tick();
       if (!apart[i]) apart[i] = t;
       else if (t - apart[i] > 150) same[i] = 0, last[i] = 0;
       continue;
@@ -596,7 +601,7 @@ constexpr int kP2Queue = 100;
 void pads_poll() {
   static DWORD scan = 0;
   hid_is_double();
-  if (!scan || GetTickCount() - scan > 1000) scan = GetTickCount() | 1, pads_assign();
+  if (!scan || GetTickCount() - scan > 1000) scan = tick(), pads_assign();
   for (Pad& p : g_pads) {
     p.on = pad_read(p.slot, p.now);
 #ifdef MW2SS_TEST
@@ -1564,7 +1569,7 @@ void repair_strings() {
     const uint16_t theirs = at<uint16_t>(0x1419b58f2 + uintptr_t(n) * 2);
     const char *a = text(mine), *b = text(theirs);
     if (mine == theirs || !a || !b || !strcmp(a, b)) return void(t = 0);
-    if (!t) return void(t = GetTickCount() | 1);
+    if (!t) return void(t = tick());
     if (GetTickCount() - t < 700) return;
     t = 0;
     logf("text %x was not told: \"%.60s\" is \"%.60s\"", n, a, b);
@@ -1879,6 +1884,9 @@ template <class F> void with_roles(const char* what, F f) {
 }
 // The game makes a part of the next server step in the middle of every picture, in the time that is left. In player 2's half that part
 // would see the roles the wrong way round, and it can be most of the step. Player 1's half has done it already.
+#ifdef MW2SS_TEST
+extern bool g_trace;
+#endif
 uint64_t hook_server_ahead() {  // 0x140233de0, called by the picture of the match
   if (g_inP2) return 0;
   return reinterpret_cast<uint64_t (*)()>(va(0x140233de0))();
@@ -1888,9 +1896,26 @@ template <uintptr_t kFn> void hook_server_step() {  // 0x1402349a0 hands the ord
   static int told = 0;
   if (g_inP2 && told++ < 12) logf("ROLES: called from %llx", (unsigned long long)(uintptr_t(__builtin_return_address(0)) - g_base + 0x140000000));
 #endif
+#ifdef MW2SS_TEST
+  if (kFn == 0x1402349a0 && g_trace)
+    logf("TRACE hand over: %d bytes, orders %d to %d; client has %d, read %d; picture did %d of %d; slot types %d %d, level %d", at<int>(0x1419ada9c), at<int>(0x1419adaa4) + 1,
+         at<int>(0x1419adaa0), at<int>(0x140547850), at<int>(0x140547854), at<int>(0x14040cab0), at<int>(0x14040cab4), at<int>(kSlots), at<int>(kSlots + kSlotSize), at<int>(0x140d96ec8));
+#endif
   with_roles(kFn == 0x140234260 ? "end of a server step" : kFn == 0x1402349a0 ? "handing over" : "start of a server step", [] { reinterpret_cast<void (*)()>(va(kFn))(); });
 }
+#ifdef MW2SS_TEST
+// "!trace 1": the way of the orders to player 1
+bool g_trace = false;
+uint64_t hook_order_run(int lc, uint32_t number) {  // 0x1400c97e0
+  const char* text = reinterpret_cast<const char*>(va(0x140547858)) + at<int>(0x140548858 + uintptr_t(number & 0x7f) * 4);
+  if (g_trace) logf("TRACE run %u%s: %.70s", number, g_inP2 ? " (half 2)" : "", text);
+  return reinterpret_cast<uint64_t (*)(int, uint32_t)>(va(0x1400c97e0))(lc, number);
+}
+#endif
 void queue_order(uintptr_t client, const char* text) {
+#ifdef MW2SS_TEST
+  if (g_trace && client == va(0x1419ada98)) logf("TRACE queue %d%s: %.70s", mem<int>(client, 8) + 1, g_inP2 ? " (half 2)" : "", text);
+#endif
   with_roles(text, [&] { reinterpret_cast<void (*)(uintptr_t, const char*)>(va(0x140232c30))(client, text); });
 }
 // Speeding up a missile: the event is for the one who steers it, and only player 1's half looks at events (0x14009f9a0, case 0x5a).
@@ -2592,7 +2617,8 @@ void hook_stream_stop(int channel) {  // 0x14023f5c1
 // Thermal pictures and stuns mix the last picture into the new one. On PC the game can only keep and draw the whole screen from its top
 // left corner: player 2 saw player 1's half shine through. Without it for player 2; a flash whitens their half instead.
 void hook_old_picture(int lc, int ms) {  // calls of 0x1400b75b0
-  if (!g_inP2) reinterpret_cast<void (*)(int, int)>(va(0x1400b75b0))(lc, ms);
+  // In two halves player 1's picture became a smear, as well: 0 switches it off.
+  reinterpret_cast<void (*)(int, int)>(va(0x1400b75b0))(lc, g_split ? 0 : ms);
 }
 void hook_flash(int lc) {  // 0x1400bd427
   if (!g_inP2) return reinterpret_cast<void (*)(int)>(va(0x1400b7670))(lc);
@@ -2646,6 +2672,9 @@ bool install_player2() {
   for (const uintptr_t s : {0x1400af864ull}) put(s, 0x14008b5a0, hook_dpad_slot);
   for (const uintptr_t s : {0x1400bcc5aull}) put(s, 0x140233de0, hook_server_ahead);
   put(0x14017c6c7ull, 0x14019e570, hook_event);
+#ifdef MW2SS_TEST
+  for (const uintptr_t s : {0x1400b5eccull}) put(s, 0x1400c97e0, hook_order_run);
+#endif
   put(0x140234a02, 0x1400d5470, hook_hand_over);
   put(0x140233c55, 0x140232c30, hook_queue_one);
   put(0x140233c83, 0x140232c30, hook_queue_all);
@@ -3231,7 +3260,7 @@ void lobby_frame() {  // once per picture, before the controllers are read
     l.bothSince = 0;
     return;
   }
-  if (!l.bothSince) l.bothSince = GetTickCount() | 1;
+  if (!l.bothSince) l.bothSince = tick();
   if (int(GetTickCount() - l.bothSince) < 3000) return;
   const LobbyMission* m = l.chosen;
   for (int i = 0; i < 3; i++)
@@ -3337,7 +3366,7 @@ void hook_menu_cursor(const float* place, float x, float y, float w, float h, in
   static DWORD moved = 0;
   POINT now = last;
   GetCursorPos(&now);
-  if (last.x != -1 && (now.x != last.x || now.y != last.y)) moved = GetTickCount() | 1;
+  if (last.x != -1 && (now.x != last.x || now.y != last.y)) moved = tick();
   last = now;
   if (g_pads[0].on && (!moved || GetTickCount() - moved > 3000)) return;
   reinterpret_cast<void (*)(const float*, float, float, float, float, int, int, const float*, void*)>(va(0x140243c80))(place, x, y, w, h, hAlign, vAlign, rgba, material);
@@ -3392,6 +3421,8 @@ void run_line(char* line) {
     g_logOrders = atoi(line + 8) != 0;
   } else if (!strncmp(line, "!hurt ", 6)) {
     g_hurt = atoi(line + 6) == 2 ? 2 : 1;
+  } else if (!strncmp(line, "!trace ", 7)) {
+    g_trace = atoi(line + 7) != 0;
   } else if (!strncmp(line, "!flash ", 7)) {
     g_flash = atoi(line + 7) == 2 ? 2 : 1;
   } else if (!strncmp(line, "!killall ", 9)) {
@@ -3455,7 +3486,7 @@ void hook_frame() {  // 0x1400d5b5f: once per frame, before it is drawn
   if (g_local && inMatch && state <= 1) local_stop();
   static DWORD waiting = 0;  // started, but no match came: an error on the way
   if (!g_local || state > 1) waiting = 0;
-  else if (!waiting) waiting = GetTickCount() | 1;
+  else if (!waiting) waiting = tick();
   else if (GetTickCount() - waiting > 10000) waiting = 0, local_stop();
   if (state <= 1) inMatch = false;
   lobby_frame();
