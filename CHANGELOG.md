@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Player 2's bullets go where the crosshair was when the trigger was pulled. The kick of the shot itself was added before, which sent
+  every bullet of a Desert Eagle over the enemy's head.
+- Shots of player 2 are no longer lost when the game hangs for a moment.
 - A flashbang blinds player 2 as fully as player 1, and only their half.
 - Pistols: quick shots count even when the trigger is not let all the way up. Some were lost before, for both players.
 - Player 2 turns as slowly as player 1 with the zoom of the AC-130, on mounted guns, when stunned and when down.

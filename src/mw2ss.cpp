@@ -885,6 +885,7 @@ struct P2Input {
   int8_t forward, right, remotePitch, remoteYaw;
   int time = 0;  // of the picture, as in player 1's command of the same picture
   int weapon = 0;  // chosen when the picture was made: the server part must not switch at another moment than the picture
+  float sway[5] = {};  // g_p2Sway of that picture. The server part comes to it 0.2 s later, when the kick of this very shot has thrown the gun up
 };
 struct P2 {
   CRITICAL_SECTION lock;
@@ -927,9 +928,9 @@ UserCmd p2_command(uintptr_t ps, const P2Input& k, int time) {
   c.offhand = uint16_t(mem<int>(ps, 0x2a8));
   c.forward = k.forward;
   c.right = k.right;
-  c.gunPitch = norm180(k.pitch + mem<float>(ps, 0x60) + g_p2Sway[0]);
-  c.gunYaw = norm180(k.yaw + mem<float>(ps, 0x64) + g_p2Sway[1]);
-  memcpy(c.gunOrigin, g_p2Sway + 2, sizeof c.gunOrigin);
+  c.gunPitch = norm180(k.pitch + mem<float>(ps, 0x60) + k.sway[0]);
+  c.gunYaw = norm180(k.yaw + mem<float>(ps, 0x64) + k.sway[1]);
+  memcpy(c.gunOrigin, k.sway + 2, sizeof c.gunOrigin);
   c.remotePitch = k.remotePitch;
   c.remoteYaw = k.remoteYaw;
   return c;
@@ -939,6 +940,7 @@ UserCmd p2_command(uintptr_t ps, const P2Input& k, int time) {
 void p2_weapon(uintptr_t ps, uint32_t& buttons);
 void p2_queue(uintptr_t ps, P2Input i) {
   i.time = at<int>(0x1419ada80);
+  memcpy(i.sway, g_p2Sway, sizeof i.sway);
   while (g_p2.n && g_p2.q[g_p2.n - 1].time >= i.time) g_p2.n--;  // the same millisecond, or the clock began anew
   if (g_p2.n && (g_p2.n == kP2Queue || (g_p2.n >= 30 && g_p2.q[g_p2.n - 1].buttons == i.buttons))) g_p2.n--;
   g_p2.q[g_p2.n++] = i;
@@ -1144,9 +1146,9 @@ void hook_pull_input() {  // 0x140173f0e and 0x1401745b6: the server part takes 
     for (; i < g_p2.n && g_p2.q[i].time <= now; i++) {
       P2Input k = g_p2.q[i];
 #ifdef MW2SS_TEST
-      if (now - k.time > 200 && (k.buttons & B_FIRE)) logf("player 2: command %d with the trigger held left out, now %d", k.time, now);
+      if (now - k.time > 1000 && (k.buttons & B_FIRE)) logf("player 2: command %d with the trigger held left out, now %d", k.time, now);
 #endif
-      if (k.time <= done || now - k.time > 200) continue;  // old ones: from before a load
+      if (k.time <= done || now - k.time > 1000) continue;  // old ones: from before a load. Less loses shots when the game hangs for a moment
       if (first < 0) first = i;
       else k.buttons = (k.buttons & ~(B_CROUCH | B_PRONE)) | (g_p2.last.buttons & (B_CROUCH | B_PRONE));  // the game may just have changed the stance
       run(k, k.time);
