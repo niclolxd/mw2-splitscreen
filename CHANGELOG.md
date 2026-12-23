@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Player 2 hears the Predator missile speed up.
 - The pictures of the d-pad are no longer cut off at the bottom.
 - With a controller, tapping reloads and holding revives or uses something. Next to a downed partner reloading was impossible.
 - The Predator missile flies where player 2 looks. It flew a little beside the crosshair for the whole flight.

@@ -1891,6 +1891,19 @@ template <uintptr_t kFn> void hook_server_step() {  // 0x1402349a0 hands the ord
 void queue_order(uintptr_t client, const char* text) {
   with_roles(text, [&] { reinterpret_cast<void (*)(uintptr_t, const char*)>(va(0x140232c30))(client, text); });
 }
+// Speeding up a missile: the event is for the one who steers it, and only player 1's half looks at events (0x14009f9a0, case 0x5a).
+int g_p2Boost = -1;  // the missile
+void hook_event(uintptr_t ent, int event, int value) {  // server part
+  reinterpret_cast<void (*)(uintptr_t, int, int)>(va(0x14019e570))(ent, event, value);
+  if (event != 0x5a || !two_players()) return;
+  const int n = int((ent - va(kGentities)) / 0x2a0);
+  if (mem<int>(server_ps(1), 0x44) == n) g_p2Boost = n;
+}
+void p2_boost() {
+  if (g_p2Boost < 0) return;
+  if (const uintptr_t sound = at<uintptr_t>(0x140404e48)) reinterpret_cast<void (*)(int, int, uintptr_t)>(va(0x1400a6e00))(0, g_p2Boost, sound);
+  g_p2Boost = -1;
+}
 void hook_active_frame(int lc, int a, int b) {  // 0x1400d58fa
   g_drawThread = GetCurrentThreadId();
   auto frame = reinterpret_cast<void (*)(int, int, int)>(va(0x1400bca00));
@@ -1937,6 +1950,7 @@ void hook_active_frame(int lc, int a, int b) {  // 0x1400d58fa
 
   at<float>(0x140533d08) = at<float>(0x140533d0c) = 0;  // player 1's limits; written again (0x1400c99a0) only while player 2 is stunned
   p2_snapshot(time, step, between, snaps);
+  p2_boost();
   frame(0, 0, 0);
   g_p2Zoom = at<float>(0x140533d04);  // 0x1400941b0 has just written it; p2_put_back brings player 1's back
   g_p2Most[0] = at<float>(0x140533d08), g_p2Most[1] = at<float>(0x140533d0c);
@@ -2051,7 +2065,7 @@ void hook_dpad(int lc, float* rect, void* rgba, void* material) {  // 0x1400af7f
 void hook_dpad_slot(int lc, float* rect, float x, float y, uint64_t slot, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
   float r[5];
   memcpy(r, rect, sizeof r);
-  if (g_split) r[1] -= g_dpadUp;
+  if (g_split) r[1] -= dpad_missing(rect);  // drawn without the cross behind them
   reinterpret_cast<void (*)(int, float*, float, float, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t)>(va(0x14008b5a0))(lc, r, x, y, slot, a, b, c, d, e);
 }
 void hook_draw_hud(int lc) {
@@ -2604,6 +2618,7 @@ bool install_player2() {
   put(0x1400af7fd, 0x14008ba40, hook_dpad);
   for (const uintptr_t s : {0x1400af864ull}) put(s, 0x14008b5a0, hook_dpad_slot);
   for (const uintptr_t s : {0x1400bcc5aull}) put(s, 0x140233de0, hook_server_ahead);
+  put(0x14017c6c7ull, 0x14019e570, hook_event);
   put(0x140234a02, 0x1400d5470, hook_hand_over);
   put(0x140233c55, 0x140232c30, hook_queue_one);
   put(0x140233c83, 0x140232c30, hook_queue_all);
