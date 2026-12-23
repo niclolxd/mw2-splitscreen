@@ -30,3 +30,5 @@ in the lower half is the way to try first.
 - The mod loads (`build/mw2ss.exe -game FOLDER`), the hooks at 0x1400d5b5f, 0x1400d58fa, 0x1400bcc6a and 0x140094257 work.
 - `!views 2`: two views are built in one frame (0x1441136f0 counts to 2), then the drawing part crashes at 0x14005f4db with a
   bad pointer, also when 0x1400bca00 runs once per half and the renderer's frame (0x14000c840) begins only once.
+- **With `sm_enable 0` (no shadows) two views work without a crash**: the lower half shows a full 3D view with its own camera
+  and its own HUD (map, texts). The upper half stays black, only its HUD is there. The crash belongs to the shadow lists.
