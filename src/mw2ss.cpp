@@ -247,8 +247,27 @@ void hook_scene(Refdef* r) {  // 0x140094257: the end of 0x1400941b0
 // It also begins the frame of the renderer, which empties all lists: only for the first half, or the first half's things are gone
 // when they are drawn.
 void bigger_batch_buffers(int only);
+// Everything flat (HUD, menus, texts) of one picture goes into a list of 96 KB: two halves share it, and the pictures of the controller
+// buttons are made of up to some hundred rectangles each. In 1440p and 4K the lines about the controllers in the pause menu alone filled
+// it, and whatever came later was not drawn. The game asks one number for the room everywhere and gets the lists with VirtualAlloc, so
+// larger ones can take their place: each when its picture begins, the number once both are there. It frees them itself at the end.
+void bigger_command_lists() {
+  constexpr size_t kRoom = 0x80000;
+  uint64_t& room = at<uint64_t>(0x14458fa68);
+  if (room != 0x18000) return;  // done; a new resolution sets it again
+  auto list = [](int i) { return &at<uint64_t>(0x14458fa70 + uintptr_t(i) * 0x20); };  // place, bytes used, ..
+  auto size = [&](int i) {
+    MEMORY_BASIC_INFORMATION mi;
+    return VirtualQuery(reinterpret_cast<void*>(*list(i)), &mi, sizeof mi) && mi.State == MEM_COMMIT ? mi.RegionSize : 0;
+  };
+  const int next = at<int>(0x14458fa60) & 1;
+  if (size(next) < kRoom && !list(next)[1])
+    if (void* p = VirtualAlloc(nullptr, kRoom, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)) *list(next) = uintptr_t(p);  // the old one stays: too small to matter
+  if (size(0) >= kRoom && size(1) >= kRoom) room = kRoom, logf("room for the HUD: %d KB a picture", int(kRoom / 1024));
+}
 void hook_begin_frame() {  // 0x1400bcc6a
   if (g_pass) return;
+  if (g_split) bigger_command_lists();
   if (g_split) bigger_batch_buffers((at<uint32_t>(0x144116560) + 1) & 1);  // a new resolution or alt-tab brings the small ones back
   reinterpret_cast<void (*)()>(va(0x14000c840))();
 }
@@ -547,6 +566,7 @@ bool pad_read(int slot, XPad& out) {
   if (slot == 4) return hid_get(out);
   return slot >= 0 && g_xget && g_xget(DWORD(slot), &out) == ERROR_SUCCESS;
 }
+bool g_slotUsed[4] = {};  // as of the last look at all of them, once a second: asking an empty slot takes long
 // Steam may present the PlayStation pad as an Xbox pad, too: then both show the same buttons at the same time.
 bool hid_is_double() {
   static int same[4] = {};
@@ -560,7 +580,7 @@ bool hid_is_double() {
   }
   if (yes) return true;
   for (int i = 0; i < 4; i++) {
-    if (!hid.buttons || !pad_read(i, x)) continue;
+    if (!hid.buttons || !g_slotUsed[i] || !pad_read(i, x)) continue;
     if (x.buttons != hid.buttons) {  // for a moment: one is read later than the other. Longer: another player's pad
       const DWORD t = tick();
       if (!apart[i]) apart[i] = t;
@@ -578,7 +598,10 @@ void pads_assign() {
   bool there[5];
   XPad p;
   int count = 0;
-  for (int i = 0; i < 5; i++) count += there[i] = pad_read(i, p) && !(i == 4 && hid_is_double());
+  for (int i = 0; i < 5; i++) {
+    count += there[i] = pad_read(i, p) && !(i == 4 && hid_is_double());
+    if (i < 4) g_slotUsed[i] = there[i];
+  }
   for (int k = 0; k < 2; k++)
     if (g_pads[k].slot >= 0 && !there[g_pads[k].slot]) logf("player %d's pad is gone", k + 1), g_pads[k].slot = -1;
   const bool oneForP2 = g_p1Keyboard && count == 1;
@@ -778,7 +801,7 @@ bool trigger_down(int player, int weapon, int v) {
   static struct { bool down; int peak, low; } all[2] = {};
   auto& t = all[player];
   const uintptr_t def = weapon > 0 && weapon < 200 ? weapon_def(weapon) : 0;
-  if (!def || mem<int>(def, 0x58) != 5) {  // class: 5 pistol
+  if (!def || mem<int>(def, 0x58) != 5 || !mem<int>(def, 0x64)) {  // class: 5 pistol; way of firing: 0 automatic
     t.peak = t.low = v;
     return t.down = v > (t.down ? 20 : 40);
   }
@@ -966,6 +989,7 @@ void p2_frame() {  // once per picture
     pad.held |= pad.now.buttons;
     g_p2.last.buttons = g_p2.stance == 1 ? B_CROUCH : g_p2.stance == 2 ? B_PRONE : 0;  // stay as they are
     g_p2.last.forward = g_p2.last.right = g_p2.last.remotePitch = g_p2.last.remoteYaw = 0;
+    g_p2.last.weapon = 0;  // the one selected when the command runs: the mission may give another meanwhile
     if (ps && g_p2.angles) p2_queue(ps, g_p2.last);
     else g_p2.n = 0;
     LeaveCriticalSection(&g_p2.lock);
@@ -1568,7 +1592,8 @@ void repair_strings() {
     uint16_t& mine = at<uint16_t>(0x1405d8d02 + uintptr_t(n) * 2);
     const uint16_t theirs = at<uint16_t>(0x1419b58f2 + uintptr_t(n) * 2);
     const char *a = text(mine), *b = text(theirs);
-    if (mine == theirs || !a || !b || !strcmp(a, b)) return void(t = 0);
+    // From 0x88e on (names of things) the server part keeps small letters only (0x140232450), the order had the text as it was written.
+    if (mine == theirs || !a || !b || !(n < 0x88e ? strcmp(a, b) : _stricmp(a, b))) return void(t = 0);
     if (!t) return void(t = tick());
     if (GetTickCount() - t < 700) return;
     t = 0;
@@ -1623,6 +1648,15 @@ void run_p2_commands() {  // player 2's client game is in place
 bool p2_sees_remote() {  // player 2's copy is not in place
   const uint8_t* ps = g_own + (kPs - kCg);
   return g_cg2 && (*reinterpret_cast<const uint32_t*>(ps + 0xc) & 0x80000) && *reinterpret_cast<const int*>(ps + 0x44) != 0x7ff;
+}
+// In a vehicle every picture turns the view as far as the vehicle has turned, and the game puts the turned view into the next command.
+// That of player 2 is made here: without this their gun stayed behind while the helicopter turned, and player 1's went along.
+void hook_view_to_command(int lc, float* angles) {  // calls of 0x1400ca760 from 0x1400bc3e0 and 0x14027f9e0; without the delta angles
+  if (!g_inP2) return reinterpret_cast<void (*)(int, float*)>(va(0x1400ca760))(lc, angles);
+  EnterCriticalSection(&g_p2.lock);
+  g_p2.pitch = angles[0];
+  g_p2.yaw = angles[1];
+  LeaveCriticalSection(&g_p2.lock);
 }
 // The first time: a copy of player 1's client game with player 2's state and no gun yet. Player 1's is in place.
 void p2_begin() {
@@ -1951,7 +1985,12 @@ void p2_boost(int time) {  // before player 2's picture
       }
   }
 }
-void p2_boost_end() { memcpy(reinterpret_cast<void*>(va(0x1403efcf0)), g_shakesWas, sizeof g_shakesWas); }
+void p2_boost_end(int time) {
+  const Shake* const s = &at<Shake>(0x1403efcf0);
+  for (int i = 0; i < 4; i++)  // an explosion on player 2's riot shield (0x1400c35e0) begins in their half: it goes on in the next pictures
+    if (s[i].start == time && s[i].radius == 0 && s[i].length > 0) g_p2Shake = s[i];
+  memcpy(reinterpret_cast<void*>(va(0x1403efcf0)), g_shakesWas, sizeof g_shakesWas);
+}
 // Each player's own view angle: cg_fov while their half is made. Missions that set another angle themselves keep it.
 struct OwnFov {
   float* v = nullptr;
@@ -2029,7 +2068,7 @@ void hook_active_frame(int lc, int a, int b) {  // 0x1400d58fa
     const OwnFov own(1);
     frame(0, 0, 0);
   }
-  p2_boost_end();
+  p2_boost_end(time);
   g_p2Zoom = at<float>(0x140533d04);  // 0x1400941b0 has just written it; p2_put_back brings player 1's back
   g_p2Most[0] = at<float>(0x140533d08), g_p2Most[1] = at<float>(0x140533d0c);
   {  // where the gun points: 0x1400941b0 has just put it into the next command
@@ -2152,7 +2191,7 @@ void hook_dpad_slot(int lc, float* rect, float x, float y, uint64_t slot, uint64
     r[2] = r[3] = kPic;
     reinterpret_cast<uint8_t*>(r)[0x10] = 2, reinterpret_cast<uint8_t*>(r)[0x11] = 3;
     bool any = false;
-    for (int i = 0; i < 4; i++) any |= at<int>(0x140422870 + i * 4) != 0;
+    for (int i = 0; i < 4; i++) any |= reinterpret_cast<uint8_t (*)(int, uint32_t)>(va(0x14008b280))(lc, i) != 0;  // as for the game's own: a used up weapon is none
     if (at<uint32_t>(kPs + 0xc) & 0x3000000) any = false;  // in the AC-130 or behind the helicopter's gun there is nothing to choose
     if (n == 0 && any) {
       auto place = reinterpret_cast<uintptr_t (*)(int)>(va(0x1400daf10))(lc);
@@ -2636,6 +2675,8 @@ void hook_use(uintptr_t ent) {  // 0x14015c52d, server part
     const char* key = reinterpret_cast<const char* (*)(int)>(va(0x14021a370))(at<uint16_t>(0x1419b58f2 + uintptr_t(0x70 + text) * 2));
     const char* s = key && *key && !strstr(key, "REVIVE") ? reinterpret_cast<const char* (*)(const char*)>(va(0x14024ead0))(key) : nullptr;
     if (s && !_strnicmp(s, "press", 5) && !strstr(s, "hold") && !strstr(s, "HOLD")) held = false;
+    for (const char* k : {"BREACH_ACTIVATE", "CACHE_USE", "PLATFORM_HINTSTR_", "HINT_PLANTBEACON"})  // the same ones in the other languages
+      if (key && strstr(key, k)) held = false;
   }
   int& hold = mem<int>(dvar, 0x10);
   const int was = hold;
@@ -2716,6 +2757,7 @@ bool install_player2() {
   put(0x1400bcb71, 0x14009d8b0, hook_entity_anims);
   put(0x1400bd130, 0x14023db90, hook_listener);
   put(0x1400bcbdc, 0x1400b7a20, hook_shellshock);
+  for (const uintptr_t s : {0x1400bc7a2ull, 0x1400bc909ull, 0x1402804b1ull}) put(s, 0x1400ca760, hook_view_to_command);
   for (const uintptr_t s : {0x1400c39e0ull, 0x1400c357bull, 0x1400c4243ull}) put(s, 0x1400a1990, hook_gun_effect);
   for (const uintptr_t s : {0x1400ac4efull, 0x1400ac551ull, 0x1400ac586ull, 0x1400ac5d6ull, 0x1400accf1ull, 0x1400acd11ull, 0x1400acd31ull,
                             0x1400ae651ull, 0x1400ae986ull, 0x1400aef30ull})
@@ -2795,6 +2837,7 @@ BytePatch g_guestPatches[] = {
     {0x1400d7380, {0xC3}, 1, {}, false},                    // the end of a match would switch the online lobby on again
     {0x14025b9c0, {0xB8, 0x0C, 0, 0, 0, 0xC3}, 6, {}, false},  // afterwards to the Special Ops menu, not to the online lobby
     {0x14025ba40, {0xB8, 0x0C, 0, 0, 0, 0xC3}, 6, {}, false},
+    {0x1402341a0, {0xC3}, 1, {}, false},                    // a new resolution would save, leave the match and load it without player 2: not now
 };
 struct NetAdr { int type; uint8_t ip[4]; uint16_t port; uint8_t pad[10]; };
 static_assert(sizeof(NetAdr) == 0x14);
@@ -2834,6 +2877,8 @@ void p2_new_round() {
   g_p2CmdLast = 0;
   memset(g_p2Sway, 0, sizeof g_p2Sway);
   g_p2Zoom = g_p2Most[0] = g_p2Most[1] = 0;
+  g_p2Boost = -1;  // the clock begins anew: a shake of the old round would come again at its time
+  g_p2Shake = Shake{};
   LeaveCriticalSection(&g_p2.lock);
 }
 void hook_new_round() {  // 0x14022c97c in the restart, 0x1402326c5 in the map load: first the game waits for its helpers
