@@ -1,6 +1,6 @@
 # Notes on iw4sp.exe (Steam, 4,480,056 bytes, sha256 2f8c9cfda1b8c0fb...)
 
-Addresses at image base 0x140000000, found by reading the program. **Not tried in the running game yet.**
+Addresses at image base 0x140000000, found by reading the program. Tried ones are marked.
 
 ## Frame and picture
 | Address | What |
@@ -25,3 +25,8 @@ in the lower half is the way to try first.
 | 0x14022d9e0.. | "coopAccept" sent to a client |
 | 0x1400db470 | "nosplitscreen" (console leftover, picks the controller) |
 | 0x140533cb8 | connection state (6: in the match) |
+
+## Tried in the game
+- The mod loads (`build/mw2ss.exe -game FOLDER`), the hooks at 0x1400d5b5f, 0x1400d58fa, 0x1400bcc6a and 0x140094257 work.
+- `!views 2`: two views are built in one frame (0x1441136f0 counts to 2), then the drawing part crashes at 0x14005f4db with a
+  bad pointer, also when 0x1400bca00 runs once per half and the renderer's frame (0x14000c840) begins only once.
