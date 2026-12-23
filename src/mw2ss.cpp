@@ -1901,11 +1901,32 @@ void hook_event(uintptr_t ent, int event, int value) {  // server part
   const int n = int((ent - va(kGentities)) / 0x2a0);
   if (mem<int>(server_ps(1), 0x44) == n) g_p2Boost = n;
 }
-void p2_boost() {
-  if (g_p2Boost < 0) return;
-  if (const uintptr_t sound = at<uintptr_t>(0x140404e48)) reinterpret_cast<void (*)(int, int, uintptr_t)>(va(0x1400a6e00))(0, g_p2Boost, sound);
-  g_p2Boost = -1;
+// Shakes of the camera: four of {start, strength, length, radius, place[3], distance, ..}, one list for both halves. Explosions have a place
+// and a radius and are for both; without a radius it is the boost of the player who steers.
+struct Shake { int start; float strength, length, radius, rest[5]; };
+static_assert(sizeof(Shake) == 0x24);
+Shake g_shakesWas[4], g_p2Shake{};
+void p2_boost(int time) {  // before player 2's picture
+  Shake* const s = &at<Shake>(0x1403efcf0);
+  memcpy(g_shakesWas, s, sizeof g_shakesWas);
+  for (int i = 0; i < 4; i++)
+    if (s[i].radius == 0) s[i] = Shake{};
+  auto over = [&](const Shake& k) { return k.start > time || float(time) >= float(k.start) + k.length; };
+  if (g_p2Boost >= 0) {
+    reinterpret_cast<void (*)(int, float, int, float*, float)>(va(0x14008d2d0))(0, at<float>(0x14031f744), 1000, &at<float>(0x14042d310), 0.f);
+    for (int i = 0; i < 4; i++)
+      if (s[i].start == time && s[i].radius == 0 && s[i].length > 0) g_p2Shake = s[i];
+    if (const uintptr_t sound = at<uintptr_t>(0x140404e48)) reinterpret_cast<void (*)(int, int, uintptr_t)>(va(0x1400a6e00))(0, g_p2Boost, sound);
+    g_p2Boost = -1;
+  } else if (g_p2Shake.length > 0 && !over(g_p2Shake)) {
+    for (int i = 0; i < 4; i++)
+      if (over(s[i])) {
+        s[i] = g_p2Shake;
+        break;
+      }
+  }
 }
+void p2_boost_end() { memcpy(reinterpret_cast<void*>(va(0x1403efcf0)), g_shakesWas, sizeof g_shakesWas); }
 void hook_active_frame(int lc, int a, int b) {  // 0x1400d58fa
   g_drawThread = GetCurrentThreadId();
   auto frame = reinterpret_cast<void (*)(int, int, int)>(va(0x1400bca00));
@@ -1952,8 +1973,9 @@ void hook_active_frame(int lc, int a, int b) {  // 0x1400d58fa
 
   at<float>(0x140533d08) = at<float>(0x140533d0c) = 0;  // player 1's limits; written again (0x1400c99a0) only while player 2 is stunned
   p2_snapshot(time, step, between, snaps);
-  p2_boost();
+  p2_boost(time);
   frame(0, 0, 0);
+  p2_boost_end();
   g_p2Zoom = at<float>(0x140533d04);  // 0x1400941b0 has just written it; p2_put_back brings player 1's back
   g_p2Most[0] = at<float>(0x140533d08), g_p2Most[1] = at<float>(0x140533d0c);
   {  // where the gun points: 0x1400941b0 has just put it into the next command

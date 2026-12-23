@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Player 2 has the same gun after reviving as before.
-- Player 2 hears the Predator missile speed up.
+- Player 2 hears and feels the Predator missile speed up. The camera of the other player no longer shakes with it.
 - The pictures of the d-pad are no longer cut off at the bottom.
 - With a controller, tapping reloads and holding revives or uses something. Next to a downed partner reloading was impossible.
 - The Predator missile flies where player 2 looks. It flew a little beside the crosshair for the whole flight.
