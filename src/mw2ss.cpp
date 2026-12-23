@@ -1075,7 +1075,9 @@ void p2_weapon(uintptr_t ps, uint32_t& buttons) {  // once per picture
   const int cur = mem<int>(ps, 0x2b4), state = mem<int>(ps, 0x1f8);
   if (weapon_type(cur) == 0) g_p2.back = cur;
   const DWORD since = t - g_p2.switched;
-  if ((cur == g_p2.sel && since > 300) || since > 6000 || (!p2_has(ps, g_p2.sel) && since > 1000)) g_p2.sel = cur;
+  // Empty hands (reviving, a laptop) are not a choice: the gun from before comes back, not the next one in the list.
+  const bool lost = !p2_has(ps, g_p2.sel) && since > 1000;
+  if (cur ? (cur == g_p2.sel && since > 300) || since > 6000 || lost : lost) g_p2.sel = cur ? cur : p2_has(ps, g_p2.back) ? g_p2.back : 0;
   const uint32_t pmf = mem<uint32_t>(ps, 0xc), wf = mem<uint32_t>(ps, 0x2bc), ef = mem<uint32_t>(ps, 0xac);
   const bool dead = mem<int>(ps, 4) >= 6;
   if (!g_p2.sel && !dead && since > 1000) p2_cycle(ps, false);
