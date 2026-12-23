@@ -2630,7 +2630,13 @@ void hook_use(uintptr_t ent) {  // 0x14015c52d, server part
   int target = int(mem<uint16_t>(client, 0xae04)) - 1;  // what the button is being held for; on the first press still nothing:
   if (target < 0) target = mem<int>(client, 0x1a8);     // then what the hint is about, or it would be taken at once
   // Everything but a grenade (3): beside a downed partner a tap could only revive, never reload.
-  const bool held = target >= 0 && target < 0x7ff && mem<uint8_t>(va(kGentities) + uintptr_t(target) * 0x2a0, 0) != 3;
+  bool held = target >= 0 && target < 0x7ff && mem<uint8_t>(va(kGentities) + uintptr_t(target) * 0x2a0, 0) != 3;
+  // Where the mission's prompt says "Press" (a door to breach) a tap is enough. Its text is config string 0x70 + number.
+  if (const int text = mem<int>(client, 0x1a4); held && text >= 0 && text < 0x40) {
+    const char* key = reinterpret_cast<const char* (*)(int)>(va(0x14021a370))(at<uint16_t>(0x1419b58f2 + uintptr_t(0x70 + text) * 2));
+    const char* s = key && *key && !strstr(key, "REVIVE") ? reinterpret_cast<const char* (*)(const char*)>(va(0x14024ead0))(key) : nullptr;
+    if (s && !_strnicmp(s, "press", 5) && !strstr(s, "hold") && !strstr(s, "HOLD")) held = false;
+  }
   int& hold = mem<int>(dvar, 0x10);
   const int was = hold;
   if (held) hold = 250;
