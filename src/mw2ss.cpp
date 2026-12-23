@@ -1962,7 +1962,12 @@ struct OwnFov {
     static float set = 0;  // still there after an error in the middle of a picture
     float& now = mem<float>(dvar, 0x10);
     if (set != 0 && now == set) now = 65;
-    if (now != 65) return;
+    const uintptr_t scale = at<uintptr_t>(player ? 0x14051e1c8 : 0x14051e1c0);  // cg_playerFovScale: the zoom of the AC-130
+    if (now != 65 || (scale && mem<float>(scale, 0x10) != 1)) return;
+    if (mem<uint32_t>(server_ps(player), 0xc) & 0x3000000) {  // no gun of their own in hand: with its largest gun that factor is 1
+      auto find = reinterpret_cast<uintptr_t (*)(const char*)>(va(0x14026bdf0));
+      if (find("ac130_player_num") && reinterpret_cast<int (*)(const char*)>(va(0x14026c010))("ac130_player_num") == player) return;
+    }
     v = &now, was = now;
     now = set = float(g_pads[player].fov) + 0.01f;
   }
@@ -2998,6 +3003,16 @@ void tell_flash() {  // +0x46c number of the shellshock, +0x470 start, +0x474 le
   }
   g_flashTell = 0;
 }
+float g_put[6] = {};  // "!put PLAYER X Y Z YAW PITCH"
+void put_player() {
+  const int p = int(g_put[0]) - 1;
+  g_put[0] = 0;
+  const uintptr_t ps = server_ps(p);
+  memcpy(&mem<float>(ps, 0x1c), g_put + 1, 12);
+  memset(&mem<float>(ps, 0x28), 0, 12);
+  if (p) g_p2.pitch = norm180(g_put[5] - mem<float>(ps, 0x60)), g_p2.yaw = norm180(g_put[4] - mem<float>(ps, 0x64));
+  else at<float>(0x140533d14) = norm180(g_put[5] - at<float>(0x140535d98)), at<float>(0x140533d18) = norm180(g_put[4] - at<float>(0x140535d9c));
+}
 void hurt_player() {
   const uintptr_t e = va(kGentities) + uintptr_t(g_hurt - 1) * 0x2a0;
   g_hurt = 0;
@@ -3025,6 +3040,7 @@ void hook_sv_frame(int msec) {  // also runs while the game waits for a guest to
 #ifdef MW2SS_TEST
     if (g_killAll && two_players() && !at<uint8_t>(0x14192d7e3)) kill_all();
     if (g_hurt && two_players()) hurt_player();
+    if (g_put[0] > 0 && two_players()) put_player();
     if (g_flashTell && two_players()) tell_flash();
     if (g_flash && two_players() && !at<uint8_t>(0x14192d7e3)) flash_player();
     for (int p = 0; p < 2 && g_god && two_players(); p++) mem<int>(server_ps(p), 0x14c) = mem<int>(va(kGentities) + uintptr_t(p) * 0x2a0, 0x164) = 100;
@@ -3457,6 +3473,8 @@ void run_line(char* line) {
     g_hurt = atoi(line + 6) == 2 ? 2 : 1;
   } else if (!strncmp(line, "!trace ", 7)) {
     g_trace = atoi(line + 7) != 0;
+  } else if (!strncmp(line, "!put ", 5)) {
+    sscanf(line + 5, "%f %f %f %f %f %f", g_put, g_put + 1, g_put + 2, g_put + 3, g_put + 4, g_put + 5);
   } else if (!strncmp(line, "!flash ", 7)) {
     g_flash = atoi(line + 7) == 2 ? 2 : 1;
   } else if (!strncmp(line, "!killall ", 9)) {
