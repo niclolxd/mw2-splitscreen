@@ -45,3 +45,6 @@ in the lower half is the way to try first.
   the design: the list of models has to be emptied between the halves (0x140007b60; it held player 2's own body), and the
   buffers of batched indices are four times as large (two halves filled the game's own; its fallback then crashes on PC).
 - Open: when player 2 aims, player 1's picture zooms, too; the HUD is squeezed to half its height; menus; player 2's pause.
+- **Split screen from the game's own menu**: SPLIT SCREEN on the Special Ops menu, lobby on the mission's panel (difficulty,
+  gunner role, both ready). Pause menu once over both halves, resume and restart work. Player 2 sees enemies where they are:
+  skeletons are kept relative to the eye they were made for and must be made anew for the second half (0x1400d4a10).

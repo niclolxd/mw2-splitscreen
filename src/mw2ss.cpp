@@ -1229,8 +1229,9 @@ constexpr Region kOwn[] = {
     {0x141381f50, 0x4},      // object numbers 0x800 and 0x801 of the two hands
     {0x14043c8b0, 0x2bc0},   // per weapon: gloves, knife, rocket, names (200 x 0x38)
     {0x1403cf180, 0xe80},    // aim assist
+    {0x1403efcc8, 0x1c},     // blur after a hit: running time, from, to, now (last one: p2_begin empties it)
 };
-constexpr uint32_t kOwnSize = 0x2fb90 + 0x40 + 0x4 + 0x2bc0 + 0xe80;
+constexpr uint32_t kOwnSize = 0x2fb90 + 0x40 + 0x4 + 0x2bc0 + 0xe80 + 0x1c;
 // Written while a view is built, but meant for player 1's controls: put back after player 2's half.
 constexpr Region kKeep[] = {
     {0x140533cc0, 0x60},  // aiming held, stance, weapon wanted, gun offsets, sensitivity, button bits, view angles of the next command
@@ -1286,6 +1287,8 @@ void run_p2_commands() {  // player 2's client game is in place
     const char* c = g_cmds[i];
     // for everybody, player 1 has done these: config strings, sounds, the end
     if (!strncmp(c, "cs ", 3) || !strncmp(c, "s ", 2) || !strncmp(c, "disconnect", 10)) continue;
+    if (!strncmp(c, "give_achievement", 16) || !strncmp(c, "popup", 5) || !strncmp(c, "openmenu", 8) || !strncmp(c, "closemenu", 9) || !strncmp(c, "menu_", 5) ||
+        !strncmp(c, "gamesave", 8) || !strncmp(c, "openvictory", 11)) continue;
     reinterpret_cast<void (*)(const char*)>(va(0x1401efa80))(c);
     reinterpret_cast<void (*)(int)>(va(0x1400b4890))(0);
     reinterpret_cast<void (*)()>(va(0x1401ef000))();
@@ -1312,6 +1315,7 @@ void p2_begin() {
   memcpy(&weapon, g_ps2 + 0x2b4, 4);
   put(0x140431b5c, weapon);                        // weapon selected
   memset(g_own + 0x2fb90, 0, 0x40 + 0x4);          // no objects: the game builds player 2's at 0x1400c5b70
+  memset(g_own + kOwnSize - 0x1c, 0, 0x1c);
   g_cg2 = true;
   g_ps2New = false;
 }
@@ -1374,6 +1378,84 @@ void share_weapons() {
   auto theirs = reinterpret_cast<uint8_t*>(va(0x14043c8b0));
   for (int i = 0; i < 200; i++, mine += 0x38, theirs += 0x38)
     if (!*reinterpret_cast<int*>(mine + 0x1c) && *reinterpret_cast<int*>(theirs + 0x1c)) memcpy(mine, theirs, 0x38);
+}
+
+// The server part queues commands only for players of this machine, so none for player 2. Here: the blur after a hit.
+void hook_queue_cmd(uintptr_t client, const char* text) {  // 0x140233c55, 0x140233c83
+  if (client == va(0x1419af110) && text && two_players() && g_cmdCount < 32 && (!strncmp(text, "scr_blur ", 9) || !strncmp(text, "clear_blur", 10)))
+    snprintf(g_cmds[g_cmdCount++], sizeof g_cmds[0], "%s", text);
+  reinterpret_cast<void (*)(uintptr_t, const char*)>(va(0x140232c30))(client, text);
+}
+// The game takes the width of the blur from the height of the whole screen: twice as much of a half as of the full picture.
+void hook_blur(float radius, int target, uint64_t unused, uintptr_t view) {  // 0x140048908
+  const int whole = at<int>(0x144113724), mine = *reinterpret_cast<int*>(view + 0x16c);
+  if (mine > 0 && mine < whole) radius *= float(mine) / float(whole);
+  reinterpret_cast<void (*)(float, int, uint64_t, uintptr_t)>(va(0x140061bd0))(radius, target, unused, view);
+}
+
+// ---- menus over both halves ----
+// The pause menu is known to the HUD, too, and marked as visible for both: the HUD of each half painted it, and the menu part
+// once more into the lower half. Now the halves leave out what the menu part has open, and it is painted once, over everything.
+constexpr uintptr_t kHudMenus = 0x14051e330, kUiMenus = 0x141a3ab00;  // +0x34 blur, +0x38 menus, +0x1438 number, +0x1440 open ones, +0x14c0 number
+bool g_menuLate = false;
+bool menu_is_open(uintptr_t menu) {
+  const int n = at<int>(kUiMenus + 0x14c0);
+  for (int i = 0; i < n && i < 16; i++)
+    if (at<uintptr_t>(kUiMenus + 0x1440 + i * 8) == menu) return true;
+  return false;
+}
+// With the pause menu come its background, the objectives and the map: menus of their own, visible while it is open.
+bool menu_over_both(uintptr_t menu) {
+  if (menu_is_open(menu)) return true;
+  const char* name = menu ? mem<const char*>(menu, 0) : nullptr;
+  if (!name || !at<int>(kUiMenus + 0x14c0)) return false;
+  for (const char* s : {"pausedbkgnd", "objectiveinfo", "overheadmap"})
+    if (!strcmp(name, s)) return true;
+  return false;
+}
+int paint_hud_menus(bool open) {  // only the open menus, or all but them; returns how many were left out
+  static uintptr_t was[640];
+  uintptr_t* list = &at<uintptr_t>(kHudMenus + 0x38);
+  int& count = at<int>(kHudMenus + 0x1438);
+  int& stack = at<int>(kHudMenus + 0x14c0);
+  const int n = count, stackWas = stack;
+  auto paint = reinterpret_cast<void (*)(uintptr_t)>(va(0x140258df0));
+  if (n < 0 || n > 640) {
+    if (!open) paint(va(kHudMenus));
+    return 0;
+  }
+  memcpy(was, list, size_t(n) * 8);
+  int k = 0;
+  for (int i = 0; i < n; i++)
+    if (menu_over_both(was[i]) == open) list[k++] = was[i];
+  count = k;
+  if (open) stack = 0;  // the HUD's own open ones belong to the halves
+  if (!open || k) paint(va(kHudMenus));
+  memcpy(list, was, size_t(n) * 8);
+  count = n;
+  stack = stackWas;
+  return n - k;
+}
+void hook_hud_menus(uintptr_t dc) {  // 0x140094026
+  if (!g_split) return reinterpret_cast<void (*)(uintptr_t)>(va(0x140258df0))(dc);
+  const float blur = at<float>(kHudMenus + 0x34);  // what the open menus blur; both halves read it
+  if (paint_hud_menus(false)) at<float>(kHudMenus + 0x34) = blur;
+}
+void hook_menu(int lc) {  // 0x1400d590f: would go into the list of the lower half
+  if (g_split) g_menuLate = true;
+  else reinterpret_cast<void (*)(int)>(va(0x14024d540))(lc);
+}
+void hook_after_halves() {  // 0x1400d5934: from here on things are drawn over the whole screen
+  reinterpret_cast<void (*)()>(va(0x14000e900))();
+  if (!g_menuLate) return;
+  g_menuLate = false;
+  reinterpret_cast<void (*)()>(va(0x1400dad10))();  // the layout of the match, as for the game's own call
+  reinterpret_cast<void (*)()>(va(0x1400db060))();
+  static int said = 0;
+  const int left = paint_hud_menus(true);
+  if (said < 2) said++, logf("menu over both halves: %d of the HUD's menus open", at<int>(kHudMenus + 0x1438) - left);
+  reinterpret_cast<void (*)(int)>(va(0x14024d540))(0);
+  reinterpret_cast<void (*)()>(va(0x1400dad20))();
 }
 
 // The whole match frame. Replaces hook_active_frame.
@@ -1599,6 +1681,12 @@ bool install_player2() {
                             0x1400ae651ull, 0x1400ae986ull, 0x1400aef30ull})
     put(s, 0x14025b980, hook_key_text);
   put(0x140006356, 0x140093ac0, hook_draw_hud);
+  put(0x140233c55, 0x140232c30, hook_queue_cmd);
+  put(0x140233c83, 0x140232c30, hook_queue_cmd);
+  put(0x140048908, 0x140061bd0, hook_blur);
+  put(0x140094026, 0x140258df0, hook_hud_menus);
+  put(0x1400d590f, 0x14024d540, hook_menu);
+  put(0x1400d5934, 0x14000e900, hook_after_halves);
   put(0x140093f71, 0x140098e30, hook_hud_centre<0x140098e30>);
   put(0x140093f78, 0x140098280, hook_hud_centre<0x140098280>);
   put(0x1402551a3, 0x1400cb4f0, hook_messages);
@@ -1638,6 +1726,7 @@ BytePatch g_guestPatches[] = {
     {0x14022ec30, {0x32, 0xC0, 0xC3}, 3, {}, false},        // the guest is never behind
     {0x14022f990, {0xB0, 0x01, 0xC3}, 3, {}, false},        // no answers to anything from the network
     {0x1400d5bb0, {0xB0, 0x01, 0xC3}, 3, {}, false},        // the pause menu stops the game, as when playing alone
+    {0x1400d7380, {0xC3}, 1, {}, false},                    // the end of a match would switch the online lobby on again
     {0x14025b9c0, {0xB8, 0x0C, 0, 0, 0, 0xC3}, 6, {}, false},  // afterwards to the Special Ops menu, not to the online lobby
     {0x14025ba40, {0xB8, 0x0C, 0, 0, 0, 0xC3}, 6, {}, false},
 };
@@ -1661,6 +1750,37 @@ void bigger_batch_buffers(int only) {  // at the menus, where nothing is drawn f
     b.ib = ib;
     b.capacity = kMost;
   }
+}
+// A restart does not shut the client game down as a new map does: player 2's copy, gun and controls of the old round would live
+// on. The gun has to go before the game throws all its objects away, and the view angles have to be taken from the new spawn.
+void p2_new_round() {
+  p2_forget();
+  EnterCriticalSection(&g_p2.lock);
+  g_p2.n = g_p2.nKeys = 0;
+  g_p2.last = P2Input{};
+  g_p2.angles = g_p2Angles = false;
+  g_p2.stance = g_p2.stancePrev = 0;
+  g_p2.stanceHeld = g_p2.jump = g_p2.fire = g_p2.aim = g_p2.next = false;
+  g_p2.slot = -1;
+  g_p2.sel = g_p2.back = 0;
+  g_p2.switched = GetTickCount() - 60000;  // take the weapon the new round gives
+  g_p2CmdLast = 0;
+  memset(g_p2Sway, 0, sizeof g_p2Sway);
+  LeaveCriticalSection(&g_p2.lock);
+}
+void hook_new_round() {  // 0x14022c97c in the restart, 0x1402326c5 in the map load: first the game waits for its helpers
+  reinterpret_cast<void (*)()>(va(0x1401fe3f0))();
+  if (g_local || g_cg2) p2_new_round();
+}
+// Names over heads and on the last screen: in co-op the game asks the online lobby, which knows nobody here.
+const char* hook_player_name(int player) {  // 0x1400d3121
+  if (!g_local) return reinterpret_cast<const char* (*)(int)>(va(0x1400d7670))(player);
+  return player == 1 ? "Player 2" : reinterpret_cast<const char* (*)()>(va(0x140240b80))();
+}
+bool install_match() {
+  bool ok = patch_call(0x14022c97c, 0x1401fe3f0, reinterpret_cast<void*>(hook_new_round));
+  ok = patch_call(0x1402326c5, 0x1401fe3f0, reinterpret_cast<void*>(hook_new_round)) && ok;
+  return patch_call(0x1400d3121, 0x1400d7670, reinterpret_cast<void*>(hook_player_name)) && ok;
 }
 bool local_start(const char* map, int skill, bool roleP2) {
   if (at<int>(0x140533cb8) >= 3) return logf("start refused: already in a match"), false;
@@ -1698,6 +1818,9 @@ void local_stop() {  // back at the menus
   at<int>(0x141919314) = at<int>(0x1403c3eb0) = 1;
   at<uint8_t>(0x141905302) = at<uint8_t>(0x14052fb5c) = 0;
   reinterpret_cast<void (*)(void*, bool)>(va(0x14026d800))(at<void*>(0x141905308), false);
+  at<uint8_t>(0x14192d7e3) = at<uint8_t>(0x14192d8f4) = 0;  // no longer waiting for a guest
+  reinterpret_cast<void (*)(const char*, bool)>(va(0x14026d850))("solo_play", true);  // else the game opens the menu for two computers
+  p2_new_round();
   for (BytePatch& b : g_guestPatches) set_patch(b, false);
   logf("local co-op ended");
 }
@@ -1716,6 +1839,302 @@ void hook_sv_frame(int msec) {  // also runs while the game waits for a guest to
     }
   }
   reinterpret_cast<void (*)(int)>(va(0x140233190))(msec);
+}
+
+// ---- Split screen in the game's own menus ----
+// "SPLIT SCREEN" stands under "SOLO PLAY" in the Special Ops menu and opens the same lists of missions. Beside the list both
+// players are shown. Choosing a mission gives the difficulty and the roles where there are any, both players say they are
+// ready, and it starts. Nothing here goes through the game's online lobby: the mission is read from the list.
+constexpr uintptr_t kUi = 0x141a3ab00;  // open menus from +0x1440, how many at +0x14c0
+constexpr uint32_t kItemSize = 0x1e8;
+struct LobbyMission { const char *map, *name; bool roles; };  // roles: a gunner in the air and one on the ground
+const LobbyMission kMissions[] = {
+    {"so_killspree_trainer", "THE PIT"},         {"so_rooftop_contingency", "SNIPER FI"},     {"so_killspree_favela", "O CRISTO REDENTOR"},
+    {"so_forest_contingency", "EVASION"},        {"so_crossing_so_bridge", "SUSPENSION"},     {"so_ac130_co_hunted", "OVERWATCH", true},
+    {"so_killspree_invasion", "BODY COUNT"},     {"so_defuse_favela_escape", "BOMB SQUAD"},   {"so_snowrace1_cliffhanger", "RACE"},
+    {"so_chopper_invasion", "BIG BROTHER", true}, {"so_hidden_so_ghillies", "HIDDEN"},        {"so_showers_gulag", "BREACH & CLEAR"},
+    {"so_snowrace2_cliffhanger", "TIME TRIAL"},  {"so_defense_invasion", "HOMELAND SECURITY"}, {"so_intel_boneyard", "SNATCH & GRAB"},
+    {"so_download_arcadia", "WARDRIVING"},       {"so_demo_so_bridge", "WRECKAGE"},           {"so_sabotage_cliffhanger", "ACCEPTABLE LOSSES"},
+    {"so_escape_airport", "TERMINAL"},           {"so_takeover_estate", "ESTATE TAKEDOWN"},   {"so_assault_oilrig", "WETWORK"},
+    {"so_juggernauts_favela", "HIGH EXPLOSIVE"}, {"so_takeover_oilrig", "ARMOR PIERCING"}};
+enum { LR_SKILL, LR_ROLE, LR_READY, LR_COUNT };
+struct Lobby {
+  bool on = false;                       // "SPLIT SCREEN" was chosen
+  const LobbyMission* chosen = nullptr;  // picked in the list, being set up
+  int row = LR_READY, skill = 1;
+  bool role2 = false, ready[2] = {};
+  DWORD bothSince = 0;
+} g_lobby;
+int g_skillWas[3] = {-1, -1, -1};  // the game's own difficulty settings, put back afterwards
+constexpr uintptr_t kSkills[3] = {0x1419c5ee0, 0x1419c5f00, 0x1419c5f08};
+
+uintptr_t top_menu() {  // the one that has the keys; real address
+  return at<int>(kUi + 0x14c0) < 1 ? 0 : reinterpret_cast<uintptr_t (*)(uintptr_t)>(va(0x140257720))(va(kUi));
+}
+const char* menu_name(uintptr_t menu) {
+  const char* n = menu ? mem<const char*>(menu, 0) : nullptr;
+  return n ? n : "";
+}
+int menu_items(uintptr_t menu) { return menu && mem<uintptr_t>(menu, 0x168) ? mem<int>(menu, 0xbc) : 0; }
+uintptr_t menu_item(uintptr_t menu, int i) { return i < 0 || i >= menu_items(menu) ? 0 : mem<uintptr_t*>(menu, 0x168)[i]; }
+const char* item_name(uintptr_t item) {
+  const char* n = item ? mem<const char*>(item, 0) : nullptr;
+  return n ? n : "";
+}
+const char* menu_focus(uintptr_t menu) { return menu ? item_name(menu_item(menu, mem<int>(menu, 0xc4))) : ""; }
+
+// The new button: a copy of "SOLO PLAY" with another text, one row further down; what stood there moves down.
+constexpr char kSplitButton[] = "so_split";
+void add_split_button(uintptr_t menu) {
+  alignas(16) static uint8_t button[kItemSize];
+  static uintptr_t items[80];
+  const int count = menu_items(menu);
+  int solo = -1;
+  for (int i = 0; i < count; i++) {
+    const char* n = item_name(menu_item(menu, i));
+    if (!strcmp(n, kSplitButton)) return;  // done
+    if (!strcmp(n, "so_singleplayer")) solo = i;
+  }
+  if (solo < 0 || count >= 79) return;
+  const uintptr_t from = menu_item(menu, solo);
+  const float height = mem<float>(from, 0x1c + 12), row = mem<float>(from, 0x1c + 4) + height;
+  if (height < 5 || height > 60) return;
+  const uint16_t align = mem<uint16_t>(from, 0x1c + 16);
+  for (int i = 0; i < count; i++) {
+    const uintptr_t it = menu_item(menu, i);
+    float& y = mem<float>(it, 0x1c + 4);  // +0x1c: the place within the menu, +8: on the screen (0x14025d5f0)
+    if (mem<uint16_t>(it, 0x1c + 16) == align && y >= row - 0.5f && y < 400) y += height, mem<float>(it, 8 + 4) += height;
+  }
+  memcpy(button, reinterpret_cast<void*>(from), kItemSize);
+  const uintptr_t b = reinterpret_cast<uintptr_t>(button);
+  mem<const char*>(b, 0) = kSplitButton;
+  mem<const char*>(b, 0xf0) = "SPLIT SCREEN";
+  mem<float>(b, 0x1c + 4) = row;
+  mem<float>(b, 8 + 4) += height;
+  mem<uint32_t>(b, 0x50) &= ~3u;      // neither under the mouse nor chosen
+  mem<uint64_t>(b, 0xb8) = 0;         // size of the text: measured again
+  for (int i = 0, n = 0; i < count; i++) {
+    items[n++] = menu_item(menu, i);
+    if (i == solo) items[n++] = b;
+  }
+  if (int& cursor = mem<int>(menu, 0xc4); cursor > solo) cursor++;
+  mem<uintptr_t>(menu, 0x168) = reinterpret_cast<uintptr_t>(items);
+  mem<int>(menu, 0xbc) = count + 1;
+  logf("split screen button added (%d items)", count + 1);
+}
+
+bool lobby_page() { return g_lobby.on && !g_local && at<int>(0x140533cb8) <= 1 && !strncmp(menu_name(top_menu()), "popmenu_specops_", 16); }
+const LobbyMission* lobby_focus() {  // the entries of the list bear the names of the maps, some with "_gray"
+  const char* n = menu_focus(top_menu());
+  for (const LobbyMission& m : kMissions)
+    if (const size_t k = strlen(m.map); !strncmp(n, m.map, k) && (!n[k] || !strcmp(n + k, "_gray"))) return &m;
+  return nullptr;
+}
+bool lobby_row_used(int row) { return row != LR_ROLE || (g_lobby.chosen && g_lobby.chosen->roles); }
+void lobby_reset() {
+  g_lobby.chosen = nullptr;
+  g_lobby.ready[0] = false;
+  g_lobby.bothSince = 0;
+}
+bool lobby_catches(int key, int down) {  // player 1's keys at the menus; true: the game's menus do not get it
+  Lobby& l = g_lobby;
+  const uintptr_t top = top_menu();
+  bool press = key == 0xd || key == 0xbf;
+  if (key == 200) {  // mouse: only on the list, not on the buttons at the bottom
+    POINT p;
+    RECT r;
+    const HWND w = GetForegroundWindow();
+    press = GetCursorPos(&p) && ScreenToClient(w, &p) && GetClientRect(w, &r) && p.x * 100 < r.right * 40;
+  }
+  if (!strcmp(menu_name(top), "main_specops") && down && press) {
+    const char* n = menu_focus(top);
+    if (!strcmp(n, kSplitButton)) {
+      l.on = true;
+      g_p1Keyboard = !(g_pads[0].now.buttons & X_A);  // with a single controller it is player 2's then
+      logf("split screen chosen with %s", g_p1Keyboard ? "keyboard or mouse" : "a controller");
+    } else if (!strncmp(n, "so_", 3)) {
+      l.on = false;
+    }
+    return false;  // the button does what "SOLO PLAY" does
+  }
+  if (!lobby_page()) return false;
+  if (key == 200 && down && l.chosen) {  // a click: choose another one, or a button at the bottom
+    lobby_reset();
+    if (!press) return false;
+  }
+  if (!l.chosen) {
+    if (!press) return false;
+    if (down && (l.chosen = lobby_focus())) {
+      l.row = LR_SKILL;
+      l.ready[0] = l.ready[1] = false;  // player 2 agrees to this one
+      logf("lobby: %s", l.chosen->map);
+      return true;
+    }
+    return l.chosen != nullptr;
+  }
+  if (!down) return true;
+  if (key == 0x9a || key == 0x9b) {
+    const int d = key == 0x9a ? LR_COUNT - 1 : 1;
+    do l.row = (l.row + d) % LR_COUNT;
+    while (!lobby_row_used(l.row));
+  }
+  if (key == 0x9c || key == 0x9d) {
+    if (l.row == LR_SKILL) l.skill = (l.skill - 1 + (key == 0x9d ? 1 : 2)) % 3 + 1;
+    if (l.row == LR_ROLE) l.role2 = !l.role2;
+    if (l.row != LR_READY) l.ready[0] = l.ready[1] = false;
+  }
+  if (key == 0xd || key == 0xbf) {
+    if (l.row == LR_READY) l.ready[0] = !l.ready[0];
+    else l.row = LR_READY;
+  }
+  if (key == 0x1b) lobby_reset();
+  return true;
+}
+void hook_menu_key(int lc, int key, int down) {  // calls of 0x14024c540
+  if (at<int>(0x140533cb8) <= 1 && lobby_catches(key, down)) return;
+  reinterpret_cast<void (*)(int, int, int)>(va(0x14024c540))(lc, key, down);
+}
+
+void lobby_frame() {  // once per picture, before the controllers are read
+  Lobby& l = g_lobby;
+  if (g_local || at<int>(0x140533cb8) > 1) return;
+  for (int i = 0; i < 3; i++)
+    if (g_skillWas[i] >= 0) {
+      if (void* v = at<void*>(kSkills[i])) reinterpret_cast<void (*)(void*, int)>(va(0x14026e020))(v, g_skillWas[i]);
+      g_skillWas[i] = -1;
+    }
+  const uintptr_t top = top_menu();
+  static char last[64] = "";
+  if (strncmp(menu_name(top), last, sizeof last - 1)) {
+    snprintf(last, sizeof last, "%s", menu_name(top));
+    logf("menu: %s", last[0] ? last : "-");
+    lobby_reset();
+    l.ready[1] = false;
+  }
+  if (!strcmp(last, "main_specops")) add_split_button(top);
+  const bool page = lobby_page(), two = page || (l.on && !strcmp(last, "levels_challenge"));
+  if (two != g_p2Wanted) {  // player 2 has a controller only while there is a player 2
+    g_p2Wanted = two;
+    if (!two) g_p1Keyboard = false;
+    g_pads[1].slot = -1;
+    if (two && g_p1Keyboard) g_pads[0].slot = -1;
+    pads_assign();
+  }
+  if (!page) return;
+  const Pad& p2 = g_pads[1];
+  if (p2.on && (p2.pressed & X_B)) {
+    if (!l.ready[1] && !g_pads[0].on) hook_menu_key(0, 0x1b, 1);  // the only controller: it can go back, too
+    l.ready[1] = false;
+  }
+  if (p2.on && (p2.pressed & X_A) && l.chosen) l.ready[1] = !l.ready[1];
+  if (!p2.on) l.ready[1] = false;
+  if (!l.chosen || !l.ready[0] || !l.ready[1]) {
+    l.bothSince = 0;
+    return;
+  }
+  if (!l.bothSince) l.bothSince = GetTickCount() | 1;
+  if (int(GetTickCount() - l.bothSince) < 3000) return;
+  const LobbyMission* m = l.chosen;
+  for (int i = 0; i < 3; i++)
+    if (const uintptr_t v = at<uintptr_t>(kSkills[i])) g_skillWas[i] = mem<int>(v, 0x10);
+  lobby_reset();
+  l.ready[1] = false;
+  local_start(m->map, l.skill, m->roles && l.role2);
+}
+
+// ---- drawing it ----
+int screen_w() { return at<int>(0x140548bfc); }
+int screen_h() { return at<int>(0x140548c00); }
+void ui_rect(float x, float y, float w, float h, const float* rgba) {
+  reinterpret_cast<void (*)(float, float, float, float, float, float, float, float, const float*, void*)>(va(0x14000cd20))(x, y, w, h, 0, 0, 1, 1, rgba,
+                                                                                                                        at<void*>(0x140548c28));
+}
+void ui_text(const char* s, float x, float y, float scale, const float* rgba) {
+  if (void* font = at<void*>(0x141a3aae8))  // fonts/hudbigfont
+    reinterpret_cast<void (*)(const char*, int, void*, float, float, float, float, float, const float*, int)>(va(0x14000d2a0))(s, 0x7fffffff, font, x, y, scale, scale,
+                                                                                                                             0.f, rgba, 3);
+}
+float ui_width(const char* s, float scale) {
+  void* font = at<void*>(0x141a3aae8);
+  return font ? float(reinterpret_cast<int (*)(const char*, int, void*)>(va(0x140009b30))(s, 0x7fffffff, font)) * scale : 0.f;
+}
+const char* mission_name(const LobbyMission& m) {  // in the game's language
+  char key[80] = "SPECIAL_OPS_";
+  size_t n = strlen(key);
+  for (const char* c = m.map; *c && n + 1 < sizeof key; c++) key[n++] = char(*c >= 'a' && *c <= 'z' ? *c - 32 : *c);
+  key[n] = 0;
+  const char* s = reinterpret_cast<const char* (*)(const char*)>(va(0x1402420b0))(key);
+  return s && *s && strcmp(s, key) ? s : m.name;
+}
+void lobby_draw() {  // on the right, below the picture of the mission
+  Lobby& l = g_lobby;
+  const float k = float(screen_h()) / 720.f, middle = (float(screen_w()) - 1280 * k) / 2, over = middle + (752 + 431 + 8) * k - float(screen_w());
+  const float left = over > 0 ? middle - over : middle;  // 4:3 screens
+  const float white[4] = {1, 1, 1, 0.95f}, grey[4] = {0.72f, 0.74f, 0.7f, 1}, green[4] = {0.62f, 0.95f, 0.5f, 1}, red[4] = {1, 0.45f, 0.38f, 1},
+              card[4] = {0.08f, 0.1f, 0.09f, 0.92f}, bar[4] = {0.45f, 0.5f, 0.43f, 0.95f}, head[4] = {0.16f, 0.19f, 0.18f, 0.95f};
+  constexpr float x0 = 752, w0 = 431;  // the game's own panel; its lines about solo play are covered
+  auto box = [&](float x, float y, float w, float h, const float* c) { ui_rect(left + x * k, y * k, w * k, h * k, c); };
+  auto text = [&](const char* s, float x, float y, float size, const float* c) { ui_text(s, left + x * k, y * k, size * k, c); };
+  auto right = [&](const char* s, float x, float y, float size, const float* c) { ui_text(s, left + x * k - ui_width(s, size * k), y * k, size * k, c); };
+  char s[200];
+  const float back[4] = {0.2f, 0.2f, 0.2f, 1};
+  box(x0, 454, w0, 176, back);
+  float y = l.chosen ? 456 : 480;
+  if (l.chosen) {
+    box(x0, y, w0, 28, head);
+    text(mission_name(*l.chosen), x0 + 14, y + 21, 0.38f, white);
+    y += 30;
+  }
+  for (int p = 0; p < 2; p++) {
+    const Pad& pad = g_pads[p];
+    const bool here = p == 0 || pad.on, ps = pad.slot == 4;
+    box(x0, y, w0, 40, card);
+    box(x0, y, 4, 40, l.ready[p] ? green : here ? bar : red);
+    snprintf(s, sizeof s, "PLAYER %d", p + 1);
+    text(s, x0 + 14, y + 18, 0.4f, white);
+    const char* device = !here ? "Connect a controller" : !pad.on ? "Keyboard and mouse" : ps ? (g_hid.name[0] ? g_hid.name : "PlayStation controller") : "Xbox controller";
+    text(device, x0 + 14, y + 35, 0.31f, here ? grey : red);
+    if (l.ready[p]) right("READY", x0 + w0 - 12, y + 27, 0.46f, green);
+    else if (p == 0 || (here && !l.chosen)) right(l.chosen ? "Not ready" : p == 0 ? "Choosing a mission" : "Waiting", x0 + w0 - 12, y + 27, 0.36f, grey);
+    else if (here) {
+      snprintf(s, sizeof s, "Press %s when ready", ps ? "CROSS" : "A");
+      right(s, x0 + w0 - 12, y + 27, 0.36f, white);
+    }
+    y += 44;
+  }
+  if (l.bothSince) {
+    const int left3 = 3 - int((GetTickCount() - l.bothSince) / 1000);
+    snprintf(s, sizeof s, "STARTING IN %d", left3 < 1 ? 1 : left3);
+    box(x0, y, w0, 34, head);
+    text(s, x0 + (w0 - ui_width(s, 0.42f)) / 2, y + 24, 0.42f, green);
+  } else if (l.chosen) {
+    static const char* const skills[] = {"", "REGULAR", "HARDENED", "VETERAN"};
+    for (int i = 0; i < LR_COUNT; i++) {
+      if (!lobby_row_used(i)) continue;
+      const bool on = i == l.row;
+      box(x0, y, w0, 28, on ? bar : head);
+      if (i == LR_READY) snprintf(s, sizeof s, "%s", l.ready[0] ? "WAITING FOR PLAYER 2" : "READY UP");
+      if (i == LR_SKILL) snprintf(s, sizeof s, "< %s >", skills[l.skill]);
+      if (i == LR_ROLE) snprintf(s, sizeof s, "< PLAYER %d >", l.role2 ? 2 : 1);
+      if (i == LR_READY) {
+        text(s, x0 + 14, y + 21, 0.38f, on ? white : grey);
+      } else {
+        text(i == LR_SKILL ? "DIFFICULTY" : "GUNNER IN THE AIR", x0 + 14, y + 21, 0.35f, on ? white : grey);
+        right(s, x0 + w0 - 12, y + 21, 0.33f, on ? white : grey);
+      }
+      y += 30;
+    }
+  }
+}
+void hook_ui_over(int lc) {  // 0x1400d5a81: after the menus of this picture
+  reinterpret_cast<void (*)(int)>(va(0x14024d530))(lc);
+  if (at<int>(0x140533cb8) <= 1 && lobby_page()) lobby_draw();
+}
+bool install_lobby() {
+  bool ok = patch_call(0x1400d5a81, 0x14024d530, reinterpret_cast<void*>(hook_ui_over));
+  for (const uintptr_t site : {0x1400d0df1ull, 0x1400d11faull, 0x1400d12a3ull, 0x1400d12f3ull, 0x1400d179aull})
+    ok = patch_call(site, 0x14024c540, reinterpret_cast<void*>(hook_menu_key)) && ok;
+  return ok;
 }
 
 // ---- frame hook and test commands ----
@@ -1746,8 +2165,21 @@ void run_line(char* line) {
     int p = 0, ms = 0;
     sscanf(line + 5, "%d %d", &p, &ms);
     g_aimPlayer = p, g_aimUntil = GetTickCount() + ms;
+  } else if (!strcmp(line, "!hudmenus")) {
+    for (int i = 0; i < at<int>(kHudMenus + 0x1438); i++)
+      if (const uintptr_t m = at<uintptr_t>(kHudMenus + 0x38 + i * 8); m && (mem<int>(m, 0x50) & 4)) logf("hud menu %d %s%s, flags %x %x", i, mem<const char*>(m, 0) ? mem<const char*>(m, 0) : "-", menu_is_open(m) ? " (open)" : "", mem<int>(m, 0x4c), mem<int>(m, 0x50));
+    for (int i = 0; i < at<int>(kUiMenus + 0x14c0); i++) logf("open %d %s", i, mem<const char*>(at<uintptr_t>(kUiMenus + 0x1440 + i * 8), 0));
+    for (int i = 0; i < at<int>(kHudMenus + 0x14c0); i++) logf("hud open %d %s", i, mem<const char*>(at<uintptr_t>(kHudMenus + 0x1440 + i * 8), 0));
   } else if (!strncmp(line, "!try ", 5)) {
     g_try = atoi(line + 5);
+  } else if (!strncmp(line, "!key ", 5)) {  // !key 13: a key for the menus
+    menu_key(atoi(line + 5));
+  } else if (!strcmp(line, "!menu")) {
+    const uintptr_t m = top_menu();
+    logf("menu %s, %d items, focus \"%s\", state %d, split screen %d", menu_name(m), menu_items(m), menu_focus(m), at<int>(0x140533cb8), g_lobby.on);
+    for (int i = 0; i < menu_items(m); i++)
+      if (const uintptr_t it = menu_item(m, i); *item_name(it))
+        logf("  %d %s at %.0f %.0f, %.0f x %.0f, flags %x", i, item_name(it), mem<float>(it, 8), mem<float>(it, 12), mem<float>(it, 16), mem<float>(it, 20), mem<uint32_t>(it, 0x50));
   } else if (!strcmp(line, "!who")) {
     for (int p = 0; p < 2; p++) {
       const uintptr_t ps = server_ps(p);
@@ -1784,6 +2216,7 @@ void hook_frame() {  // 0x1400d5b5f: once per frame, before it is drawn
   if (state >= 3) inMatch = true;
   if (g_local && inMatch && state <= 1) local_stop();
   if (state <= 1) inMatch = false;
+  lobby_frame();
   input_frame();
   reinterpret_cast<void (*)()>(va(0x1400d5890))();
 }
@@ -1811,7 +2244,9 @@ DWORD WINAPI init(void*) {
   logf("player 2 view: %s", install_player2() ? "ok" : "FAILED");
   bool serverHook = true;
   for (const uintptr_t site : {0x1401fc2efull}) serverHook = patch_call(site, 0x140233190, reinterpret_cast<void*>(hook_sv_frame)) && serverHook;
+  logf("menus: %s", install_lobby() ? "ok" : "FAILED");
   logf("server frame: %s", serverHook ? "ok" : "FAILED");
+  logf("rounds: %s", install_match() ? "ok" : "FAILED");
   logf("view hook: %s", patch_call(0x140094257, 0x1400ca4b0, reinterpret_cast<void*>(hook_scene)) ? "ok" : "FAILED");
   return 0;
 }
