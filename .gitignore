@@ -1,0 +1,7 @@
+# built files, and everything taken from the game: never in the repository
+build/
+work/
+*.exe
+*.dll
+*.ff
+*.iwd
