@@ -40,6 +40,8 @@ void logf(const char* fmt, ...) {
 }
 char g_dir[MAX_PATH];  // where this DLL lies, with trailing backslash: log and test commands
 
+template <class T> T& mem(uintptr_t base, uintptr_t off) { return *reinterpret_cast<T*>(base + off); }  // base: a real address
+uintptr_t g_belowAt = 0, g_aboveAt = 0;  // for the crash log
 LONG CALLBACK crash_handler(EXCEPTION_POINTERS* e) {
   const DWORD code = e->ExceptionRecord->ExceptionCode;
   if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_ILLEGAL_INSTRUCTION && code != EXCEPTION_STACK_OVERFLOW) return EXCEPTION_CONTINUE_SEARCH;
@@ -47,6 +49,44 @@ LONG CALLBACK crash_handler(EXCEPTION_POINTERS* e) {
   if (said++ < 3)
     logf("CRASH %lx at %llx, data address %llx", code, (unsigned long long)(e->ContextRecord->Rip - g_base + kImageBase),
          (unsigned long long)(e->ExceptionRecord->NumberParameters > 1 ? e->ExceptionRecord->ExceptionInformation[1] : 0));
+  if (said <= 1) {
+    HMODULE m = nullptr;
+    char name[MAX_PATH] = "?";
+    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCSTR>(e->ContextRecord->Rip), &m);
+    if (m) GetModuleFileNameA(m, name, sizeof name);
+    const char* s = strrchr(name, 92);
+    const CONTEXT& c = *e->ContextRecord;
+    logf("in %s +%llx, thread %lu; rax %llx rbx %llx rcx %llx rdx %llx rsi %llx rdi %llx r8 %llx r9 %llx", s ? s + 1 : name, (unsigned long long)(c.Rip - uintptr_t(m)), GetCurrentThreadId(), c.Rax, c.Rbx, c.Rcx, c.Rdx, c.Rsi, c.Rdi, c.R8, c.R9);
+    MEMORY_BASIC_INFORMATION mi;
+    VirtualQuery(reinterpret_cast<void*>(c.Rsp), &mi, sizeof mi);
+    const uintptr_t end = uintptr_t(mi.BaseAddress) + mi.RegionSize;
+    for (uintptr_t p = c.Rsp, k = 0; p + 8 <= end && p < c.Rsp + 0x600 && k < 30; p += 8) {
+      const uintptr_t v = *reinterpret_cast<uintptr_t*>(p), f = v - va(0x14458fb00);
+      if (f < 0x27ae00) logf("  list +%llx: frame %llu +%llx", (unsigned long long)(p - c.Rsp), (unsigned long long)(f / 0x13d700), (unsigned long long)(f % 0x13d700)), k++;
+      else if (g_belowAt && v - g_belowAt < 0x100000) logf("  list +%llx: below +%llx", (unsigned long long)(p - c.Rsp), (unsigned long long)(v - g_belowAt)), k++;
+      else if (g_aboveAt && v - g_aboveAt < 0xc0000) logf("  list +%llx: above +%llx", (unsigned long long)(p - c.Rsp), (unsigned long long)(v - g_aboveAt)), k++;
+    }
+    for (uintptr_t p = c.Rsp + 0x2b8; g_belowAt && p == c.Rsp + 0x2b8; p++) {
+      const uintptr_t cur = *reinterpret_cast<uintptr_t*>(p), start = *reinterpret_cast<uintptr_t*>(p + 0x10), world = at<uintptr_t>(0x144115920);
+      if (start - g_belowAt > 0x100000 || cur - g_belowAt > 0x100000 || cur - start > 0x40000) break;
+      for (int i = 0; i < 0x21; i += 1)
+        if (i < 4 || i > 0x1c) logf("  lightmap %x: %llx", i, (unsigned long long)mem<uintptr_t>(mem<uintptr_t>(at<uintptr_t>(0x14410fd08), 0x38), i * 8));
+      logf("  ib %llx used %d cap %d", (unsigned long long)at<uintptr_t>(0x144116558), mem<int>(at<uintptr_t>(0x144116558), 0), mem<int>(at<uintptr_t>(0x144116558), 4));
+      auto w = reinterpret_cast<uint16_t*>(cur - 16 < start ? start : cur - 16);
+      logf("  surfaces %d in the world, lightmaps %d", mem<int>(world, 0x28 + 0x28), mem<int>(at<uintptr_t>(0x14410fd08), 0x10));
+      for (int i = 0; i < 12; i++) {
+        auto s = reinterpret_cast<uint32_t*>(mem<uintptr_t>(world, 0x318) + uintptr_t(w[i]) * 0x20);
+        logf("  word %+lld: %04x; as surface: %x %x %x %x %x %x %x %x", (long long)(uintptr_t(w + i) - cur), w[i], s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]);
+      }
+    }
+    int n = 0;
+    for (uintptr_t p = c.Rsp; p + 8 <= end && n < 24; p += 8) {  // return addresses into the game
+      const uintptr_t v = *reinterpret_cast<uintptr_t*>(p);
+      if (v < g_base + 0x1000 || v >= g_base + 0x303000) continue;
+      const auto q = reinterpret_cast<const uint8_t*>(v);
+      if (q[-5] == 0xE8 || (q[-6] == 0xFF && q[-5] == 0x90) || (q[-3] == 0xFF) || (q[-2] == 0xFF) || (q[-6] == 0xFF)) logf("  stack +%llx: %llx", (unsigned long long)(p - c.Rsp), (unsigned long long)(v - g_base + kImageBase)), n++;
+    }
+  }
   return EXCEPTION_CONTINUE_SEARCH;
 }
 
@@ -95,6 +135,7 @@ struct Refdef {
 };
 int g_views = 1;       // 2: split screen as soon as there is a second player
 bool g_split = false;  // two halves are being drawn
+int g_try = 0;  // "!try BITS": test switches
 bool g_local = false;  // a match with player 2 on this computer
 
 int g_pass = 0;  // which half is being built and drawn: 0 the upper, 1 the lower
@@ -136,6 +177,7 @@ bool shadows_init() {  // in init(), after g_base is known
   g_above = alloc_side(true, 2 * (kPoolA + kPoolB));
   g_below = alloc_side(false, 2 * (kPoolC + kPoolD));
   g_kept = static_cast<uint8_t*>(VirtualAlloc(nullptr, 4 * kPartsSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+  g_aboveAt = uintptr_t(g_above), g_belowAt = uintptr_t(g_below);
   return g_shadowsSplit = g_above && g_below && g_kept;
 }
 // Before the second view is built: its lists go to our memory. The game adds a counter to the start of a pool and
@@ -235,6 +277,8 @@ void hook_lock_batches() {  // in place of 0x140005bb7..0x140005c00
   const long hr = lock(b->ib, 0, unsigned(b->capacity) * 2, &data, first ? 0x2000 : 0x1000);
   if (hr < 0) logf("batch buffer: lock failed %lx", hr), data = nullptr;
   b->data = data;
+  static int most[2] = {};
+  if (first && b->used > most[0] + 400000) logf("batch buffer: %d of %d used", most[0] = b->used, b->capacity);
   if (first) b->used = 0;
   if (!data) b->used = b->capacity;  // full: the game then draws without batches
 }
@@ -439,7 +483,6 @@ enum : uint32_t {
   B_JUMP = 0x400, B_ADS = 0x800, B_BREATH = 0x2000, B_FRAG = 0x4000, B_SMOKE = 0x8000, B_NIGHT = 0x40000, B_THROW = 0x80000, B_REMOTE = 0x100000
 };
 
-template <class T> T& mem(uintptr_t base, uintptr_t off) { return *reinterpret_cast<T*>(base + off); }  // base: a real address
 constexpr uintptr_t kP1Ps = 0x140422440;       // player 1's playerState on the client
 constexpr uintptr_t kGentities = 0x140d9e070;  // 0x2a0 each; +0xb0 in use, +0x108 gclient, which begins with the playerState
 uintptr_t p2_ps() {  // real address, 0 while there is no player 2
@@ -1205,6 +1248,8 @@ void hook_active_frame(int lc, int a, int b) {  // 0x1400d58fa
 
   // Helpers still work on the first half (skins, effects) with pointers into the client game: let them finish.
   reinterpret_cast<void (*)(uintptr_t)>(va(0x1400301e0))(va(0x140030930));
+  // All models of the first half are still listed, player 2's own body among them. The second half lists everything again.
+  if (!(g_try & 16)) reinterpret_cast<void (*)()>(va(0x140007b60))();
   uint8_t keep[0x64], *k = keep;
   for (const Region& r : kKeep) memcpy(k, reinterpret_cast<void*>(va(r.at)), r.size), k += r.size;
   const int time = at<int>(0x140422434), step = at<int>(0x140422430);
@@ -1288,11 +1333,25 @@ void hook_draw_hud(int lc) {
   if (g_split) place(va(0x1405e0c60), 0, 0, w, h, int(w), int(h));
 }
 
+void hook_bodies(int lc) {  // 0x1400bcc9c
+  static int said = 0;
+  if (g_inP2 && said++ < 3)
+    for (int i = 0; i < 2; i++) logf("body %d: %.0f %.0f %.0f flags %x eflags %x", i, at<float>(0x140441088 + i * 0x1a8), at<float>(0x14044108c + i * 0x1a8), at<float>(0x140441090 + i * 0x1a8), at<uint32_t>(0x1404411fc + i * 0x1a8), at<uint32_t>(0x14044115c + i * 0x1a8));
+  if (g_try & (g_inP2 ? 1 : 2)) return;
+  reinterpret_cast<void (*)(int)>(va(0x1400b0680))(lc);
+}
+void hook_own_things(uint32_t player) {  // 0x1400bcc3f
+  if (g_inP2 && (g_try & 4)) player = 0;
+  if (g_inP2 && (g_try & 8)) return;
+  reinterpret_cast<void (*)(uint32_t)>(va(0x1400030d0))(player);
+}
 bool install_player2() {
   bool ok = true;
   auto put = [&](uintptr_t site, uintptr_t was, auto* hook) { ok = patch_call(site, was, reinterpret_cast<void*>(hook)) && ok; };
   put(0x140234a44, 0x140234540, hook_build_snapshot);
   put(0x1402349aa, 0x140174e50, hook_before_snapshot);
+  put(0x1400bcc9c, 0x1400b0680, hook_bodies);
+  put(0x1400bcc40, 0x1400030d0, hook_own_things);
   put(0x1400ca79d, 0x1400a92b0, hook_cg_shutdown);
   put(0x1400bcc7b, 0x1400cf800, hook_once<0x1400cf800>);  // builds player 1's next command
   put(0x1400bcae5, 0x14011f3d0, hook_once<0x14011f3d0>);  // time of the effects
@@ -1347,6 +1406,23 @@ BytePatch g_guestPatches[] = {
 struct NetAdr { int type; uint8_t ip[4]; uint16_t port; uint8_t pad[10]; };
 static_assert(sizeof(NetAdr) == 0x14);
 
+// Both views share the buffers of batched indices. Two halves fill them, and what the game does then is broken on PC: larger ones.
+void bigger_batch_buffers() {  // at the menus, where nothing is drawn from them
+  constexpr int kMost = 0x400000;
+  void* device = at<void*>(0x14410fd20);
+  for (int i = 0; i < 2 && device; i++) {
+    auto& b = at<BatchBuffer>(0x144116528 + uintptr_t(i) * sizeof(BatchBuffer));
+    if (!b.ib || b.data || b.capacity >= kMost) continue;
+    void** ib = nullptr;
+    auto create = reinterpret_cast<long (*)(void*, unsigned, unsigned long, int, int, void***, void*)>((*reinterpret_cast<void***>(device))[27]);
+    const long hr = create(device, kMost * 2, 0x208, 101, 0, &ib, nullptr);  // dynamic, write only; 16 bit
+    logf("batch buffer %d: %d -> %d entries, %lx", i, b.capacity, kMost, hr);
+    if (hr < 0 || !ib) continue;
+    reinterpret_cast<unsigned long (*)(void*)>((*reinterpret_cast<void***>(b.ib))[2])(b.ib);
+    b.ib = ib;
+    b.capacity = kMost;
+  }
+}
 bool local_start(const char* map, int skill, bool roleP2) {
   if (at<int>(0x140533cb8) >= 3) return logf("start refused: already in a match"), false;
   auto setup = reinterpret_cast<void (*)(int, void*, NetAdr*, int, void*, int, void*, int)>(va(0x140203190));
@@ -1368,6 +1444,7 @@ bool local_start(const char* map, int skill, bool roleP2) {
   setString("coop_start", roleP2 ? "so_char_client" : "so_char_host");
   for (const uintptr_t d : {0x1419c5ee0ull, 0x1419c5f00ull, 0x1419c5f08ull})
     if (void* v = at<void*>(d)) setInt(v, skill);
+  bigger_batch_buffers();
   for (BytePatch& b : g_guestPatches) set_patch(b, true);
   g_local = g_p2Wanted = true;
   g_views = 2;
@@ -1419,6 +1496,8 @@ void run_line(char* line) {
     } else {
       g_fake[p == 1 ? 0 : 1].on = false;
     }
+  } else if (!strncmp(line, "!try ", 5)) {
+    g_try = atoi(line + 5);
   } else if (!strcmp(line, "!who")) {
     for (int p = 0; p < 2; p++) {
       const uintptr_t ps = server_ps(p);

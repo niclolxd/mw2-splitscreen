@@ -1,6 +1,7 @@
 // mw2ss.exe [-game FOLDER] [arguments for the game]: starts iw4sp.exe and loads mw2ss.dll, which lies beside this program.
 // Steam has to be running.
 #include <windows.h>
+#include <tlhelp32.h>
 #include <cstdio>
 #include <string>
 
@@ -16,6 +17,15 @@ static bool inject(HANDLE proc, const std::wstring& dll) {
   GetExitCodeThread(th, &code);
   CloseHandle(th);
   return code != 0;
+}
+static bool game_running() {
+  HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  PROCESSENTRY32W e{};
+  e.dwSize = sizeof e;
+  bool on = false;
+  for (BOOL ok = Process32FirstW(s, &e); ok && !on; ok = Process32NextW(s, &e)) on = !_wcsicmp(e.szExeFile, L"iw4sp.exe");
+  CloseHandle(s);
+  return on;
 }
 static std::string read_file(const std::wstring& p) {
   std::string s;
@@ -41,6 +51,8 @@ int wmain(int argc, wchar_t** argv) {
   const std::wstring exe = game + L"iw4sp.exe", id = game + L"steam_appid.txt";
   // The game deletes this file as it starts. Other programs in the folder (IW4x) keep their number in it: put it back.
   const std::string idWas = read_file(id);
+  // Left behind when the game did not close by itself: it then asks about "safe mode" in a window no controller can answer.
+  if (!game_running()) DeleteFileW((game + L"__iw4sp").c_str());
   SetEnvironmentVariableW(L"SteamAppId", L"10180");
   SetEnvironmentVariableW(L"SteamGameId", L"10180");
   std::wstring cmd = L"\"" + exe + L"\"" + args;
