@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## v0.1.6 (2026-12-23)
 
 - Where the game says "Press" (a door to breach) a tap is enough again; "hold" and reviving still need holding.
 - The d-pad of the HUD is hidden in the AC-130 and at the gun of the helicopter.
