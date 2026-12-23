@@ -1407,6 +1407,14 @@ void p2_begin() {
   put(0x140431b5c, weapon);                        // weapon selected
   memset(g_own + 0x2fb90, 0, 0x40 + 0x4);          // no objects: the game builds player 2's at 0x1400c5b70
   memset(g_own + kOwnSize - 0x1c, 0, 0x1c);
+  // No messages yet: player 2 gets their own as orders (0x1400cb220 empties a window the same way).
+  for (const uintptr_t window : {0x14052f348ull, 0x14052f388ull, 0x14052f408ull}) {  // 0, 1, 3
+    uint8_t* w = g_own;
+    for (const Region& r : kOwn) {
+      if (window >= r.at && window + 0x40 <= r.at + r.size) memset(w + (window - r.at) + 0x30, 0, 0x10);
+      w += r.size;
+    }
+  }
   g_cg2 = true;
   g_ps2New = false;
 }
@@ -1497,6 +1505,12 @@ void p2_snapshot(int time, int frame, float between, const uintptr_t* snaps) {
   if (const int arms = at<int>(kPs + 0x104); arms > 0) {
     const auto name = reinterpret_cast<uintptr_t (*)(int)>(va(0x1400ca1e0))(arms + 0x897);
     reinterpret_cast<void (*)(int, uintptr_t)>(va(0x1400c5880))(0, reinterpret_cast<uintptr_t (*)(uintptr_t)>(va(0x140012ad0))(name));
+  }
+  // The weapon selected: ammo number, bullets, weapon name and d-pad marks are about this one, not about the gun in hand. For
+  // player 1 the weapon keys set it (0x1400c54a0); without this player 2 kept seeing the ammo of the first weapon.
+  if (const int weapon = g_p2.sel ? g_p2.sel : at<int>(kPs + 0x2b4); weapon != at<int>(0x140431b5c)) {
+    at<int>(0x140431b5c) = weapon;
+    at<int>(0x140431b60) = time;  // since when: the name shows for a while
   }
 }
 
@@ -2040,8 +2054,9 @@ void hook_use(uintptr_t ent) {  // 0x14015c52d, server part
   auto use = reinterpret_cast<void (*)(uintptr_t)>(va(0x1401abe10));
   const uintptr_t player = (ent - va(kGentities)) / 0x2a0, dvar = at<uintptr_t>(0x140d9c050), client = mem<uintptr_t>(ent, 0x108);
   if (player > 1 || !dvar || !client || !g_pads[player].on) return use(ent);
-  const int target = mem<uint16_t>(client, 0xae04);  // number + 1
-  const bool gun = target && mem<uint8_t>(va(kGentities) + uintptr_t(target - 1) * 0x2a0, 0) == 2;  // something lying on the ground (3: a grenade)
+  int target = int(mem<uint16_t>(client, 0xae04)) - 1;  // what the button is being held for; on the first press still nothing:
+  if (target < 0) target = mem<int>(client, 0x1a8);     // then what the hint is about, or it would be taken at once
+  const bool gun = target >= 0 && target < 0x7ff && mem<uint8_t>(va(kGentities) + uintptr_t(target) * 0x2a0, 0) == 2;  // something lying on the ground (3: a grenade)
   int& hold = mem<int>(dvar, 0x10);
   const int was = hold;
   if (gun) hold = 250;
@@ -2050,10 +2065,17 @@ void hook_use(uintptr_t ent) {  // 0x14015c52d, server part
 }
 const char* hook_pickup_text(const char* key) {  // calls of 0x14024ead0 in the prompt
   const char* s = reinterpret_cast<const char* (*)(const char*)>(va(0x14024ead0))(key);
-  if (!s || !g_pads[g_inP2 ? 1 : 0].on || (strcmp(key, "PLATFORM_PICKUPNEWWEAPON") && strcmp(key, "PLATFORM_SWAPWEAPONS")) || _strnicmp(s, "press ", 6)) return s;
+  if (!s || !g_pads[g_inP2 ? 1 : 0].on || (strcmp(key, "PLATFORM_PICKUPNEWWEAPON") && strcmp(key, "PLATFORM_SWAPWEAPONS")) || _strnicmp(s, "press", 5) || (s[5] != ' ' && s[5] != '^')) return s;  // "Press^3 &&1 ^7to swap for"
   static char out[512];
-  snprintf(out, sizeof out, "%s %s", s[1] == 'R' ? "HOLD" : "Hold", s + 6);
+  snprintf(out, sizeof out, "%s%s", s[1] == 'R' ? "HOLD" : "Hold", s + 5);
   return out;
+}
+// Keys written as [{+actionslot 4}] in the texts of the missions (0x14025bd10).
+void hook_key_in_text(int lc, const char* binding, char* out, int size) {  // 0x14025bdce
+  const Pad& pad = g_pads[g_inP2 ? 1 : 0];
+  const char* name = binding && out && size > 0 && (pad.on || g_inP2) ? button_of(binding, pad.slot == 4) : nullptr;
+  if (!name) return reinterpret_cast<void (*)(int, const char*, char*, int)>(va(0x14025a910))(lc, binding, out, size);
+  snprintf(out, size_t(size), "%s", button_mark(name, pad.slot == 4));
 }
 bool install_player2() {
   bool ok = true;
@@ -2077,6 +2099,7 @@ bool install_player2() {
                             0x1400ae651ull, 0x1400ae986ull, 0x1400aef30ull})
     put(s, 0x14025b980, hook_key_text);
   put(0x14015c52d, 0x1401abe10, hook_use);
+  put(0x14025bdce, 0x14025a910, hook_key_in_text);
   for (const uintptr_t s : {0x1400ac515ull, 0x1400ac535ull, 0x1400ac56aull}) put(s, 0x14024ead0, hook_pickup_text);
   put(0x140006356, 0x140093ac0, hook_draw_hud);
   put(0x140233c55, 0x140232c30, hook_queue_one);
@@ -2181,6 +2204,104 @@ bool install_match() {
   ok = patch_call(0x1402326c5, 0x1401fe3f0, reinterpret_cast<void*>(hook_new_round)) && ok;
   return patch_call(0x1400d3121, 0x1400d7670, reinterpret_cast<void*>(hook_player_name)) && ok;
 }
+// ---- room for what two halves show ----
+// One picture has 128 KB for the surfaces of its moving models (players, vehicles, doors). Two halves need more, and whatever comes last
+// was not drawn: a truck popped in and out ("MAX_SCENE_SURFS_SIZE exceeded"). References into it are 16 bit x 4, so 256 KB can be used.
+// The pool lies at frame +0x42980 and is only reached through that number inside instructions: they get another number, which leads
+// from both frames into memory of ours.
+struct PoolPlace { uintptr_t at; uint32_t before; uint16_t field; };  // place of the number, the four bytes in front of it, field in a surface
+constexpr PoolPlace kPoolPlaces[] = {
+    {0x140003ba4, 0x004981c1, 0x08}, {0x140003ca1, 0xcf4881c6, 0x00}, {0x140003e7a, 0x294981c6, 0x00}, {0x140012cfd, 0x0f044805, 0x00},
+    {0x1400169ef, 0x004981c2, 0x08}, {0x140016b54, 0x004981c2, 0x08}, {0x140017333, 0xc04c8d9a, 0x00}, {0x14001735c, 0x2bca81e9, 0x00},
+    {0x1400532c8, 0xd14881c7, 0x00}, {0x14005e68a, 0x0fb7848a, 0x12}, {0x14005eb4b, 0x0fb784be, 0x12}, {0x14005ecee, 0x0fb78cbe, 0x14},
+    {0x14005ed65, 0x0fb684be, 0x18}, {0x14005ed72, 0x0fb684be, 0x19}, {0x14005ed82, 0x0fb684be, 0x1a}, {0x14005ed96, 0x0fb684be, 0x1b},
+    {0x14005efb8, 0x0f1084be, 0x2c}, {0x14005efd4, 0x0f108cbe, 0x3c}, {0x14005efe4, 0x438b84be, 0x44}, {0x14005eff4, 0x0f1084be, 0x28},
+    {0x14005f0e6, 0x4b8b94be, 0x20}, {0x140060618, 0x488b949e, 0x00}, {0x14006063e, 0x488b9c9e, 0x08}, {0x140064a5b, 0x44498dbd, 0x00},
+    {0x140064dda, 0x488d3c8d, 0x00}, {0x140064f88, 0x4b8b9cb7, 0x20}, {0x140065008, 0x432b84b7, 0x00}, {0x140065019, 0x02498db7, 0x44},
+    {0x14006511b, 0x0f10b4b7, 0x28}};
+constexpr uintptr_t kPoolLimits[] = {0x140012cc0, 0x140017306, 0x1400531a7};  // cmp eax, 0x20000
+constexpr uint32_t kPoolSize = 0x40000;
+bool bigger_surface_pool() {  // in init(): all places fit, or nothing is changed
+  for (const PoolPlace& p : kPoolPlaces) {
+    auto b = reinterpret_cast<const uint8_t*>(va(p.at));
+    const uint32_t before = uint32_t(b[-4]) << 24 | uint32_t(b[-3]) << 16 | uint32_t(b[-2]) << 8 | b[-1];
+    uint32_t number;
+    memcpy(&number, b, 4);
+    if (before != p.before || number != 0x42980u + p.field) return logf("surface pool: other code at %llx", (unsigned long long)p.at), false;
+  }
+  static const uint8_t limit[5] = {0x3d, 0, 0, 2, 0};
+  for (const uintptr_t at : kPoolLimits)
+    if (memcmp(reinterpret_cast<void*>(va(at)), limit, 5)) return logf("surface pool: other limit at %llx", (unsigned long long)at), false;
+  const uintptr_t frame = va(kFrames);
+  uint8_t* mine = nullptr;
+  for (uintptr_t off = 0x10000; off < 0x70000000 && !mine; off += 0x10000)  // within reach of a signed 32 bit number
+    for (const uintptr_t place : {(frame & ~uintptr_t(0xffff)) - off - 0x200000, (frame & ~uintptr_t(0xffff)) + off})
+      if ((mine = static_cast<uint8_t*>(VirtualAlloc(reinterpret_cast<void*>(place), kFrameSize + kPoolSize + 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)))) break;
+  if (!mine) return logf("surface pool: no memory"), false;
+  const int32_t base = int32_t(reinterpret_cast<intptr_t>(mine) - intptr_t(frame));
+  auto write = [](uintptr_t at, int32_t v) {
+    auto p = reinterpret_cast<uint8_t*>(va(at));
+    DWORD old;
+    VirtualProtect(p, 4, PAGE_EXECUTE_READWRITE, &old);
+    memcpy(p, &v, 4);
+    VirtualProtect(p, 4, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), p, 4);
+  };
+  for (const PoolPlace& p : kPoolPlaces) write(p.at, base + p.field);
+  for (const uintptr_t at : kPoolLimits) write(at + 1, kPoolSize);
+  return true;
+}
+
+// The light on models comes from a picture with 4096 places: 2048 for things that stand still, 2048 for those that move. Two halves run
+// out of the first ("Too much model lighting used - not drawing static model"), few moving things are ever lit. While two play: 3072 and
+// 1024. More places would need a taller picture, but the places of standing models are kept in one byte.
+bool g_shareLight = false;
+constexpr uintptr_t kLightStill = 0x14489a380, kLightFirstMoving = 0x14488a2c4, kLightMoving = 0x14488a300;
+void share_light(bool two) {  // at the menus
+  static bool now = false;
+  if (two == now) return;
+  const int still = two ? 0xc00 : 0x800, was = two ? 0x800 : 0xc00;
+  if (at<int>(kLightStill) != was || at<int>(kLightFirstMoving) != was || at<int>(kLightMoving) != 0x1000 - was)
+    return logf("light places: %d and %d, left alone", at<int>(kLightStill), at<int>(kLightMoving));
+  at<int>(kLightStill) = at<int>(kLightFirstMoving) = still;
+  at<int>(kLightMoving) = 0x1000 - still;
+  at<int>(0x14488a360) = (0x1000 - still) / 8;   // the same as bits, in bytes
+  at<int>(0x14488a364) = (0x1000 - still) / 32;  // and in words
+  reinterpret_cast<void (*)()>(va(0x14002a790))();  // all places are free again, as after loading a map
+  now = two;
+  logf("light places: %d for standing, %d for moving models", still, 0x1000 - still);
+}
+// A moving thing remembers its place. One from before the change may lie below the first of its kind now: it gets a new one.
+uint32_t hook_model_light(float* pos, uint16_t* place, void* fn, uintptr_t arg, uint16_t* out, uint32_t a, char b) {  // calls of 0x140029820
+  if (*place && int(*place) <= at<int>(kLightFirstMoving)) *place = 0;
+  return reinterpret_cast<uint32_t (*)(float*, uint16_t*, void*, uintptr_t, uint16_t*, uint32_t, char)>(va(0x140029820))(pos, place, fn, arg, out, a, b);
+}
+bool install_room() {
+  bool ok = true;
+  for (const uintptr_t site : {0x1400165c0ull, 0x1400166a8ull, 0x1400168eeull, 0x140029dadull}) ok = patch_call(site, 0x140029820, reinterpret_cast<void*>(hook_model_light)) && ok;
+  g_shareLight = ok;
+  return bigger_surface_pool() && ok;
+}
+#ifdef MW2SS_TEST
+void tell_limits() {  // "!limits": what the renderer has left out since the last time, by its own list of warnings
+  static uint32_t seen[64] = {};
+  int n = 0;
+  for (int i = 0; i < 0x3c; i++) {
+    const uint32_t v = at<uint32_t>(0x14489a520 + uintptr_t(i) * 4);
+    if (v == seen[i]) continue;
+    seen[i] = v;
+    n++;
+    const char* s = at<const char*>(0x1403700a0 + uintptr_t(i) * 8);
+    logf("limit %x at picture %u: %.100s", i, v, s ? s : "-");
+  }
+  logf("limits reached: %d; picture %u, light places %d of %d used, %d free again", n, at<uint32_t>(0x14411344c), at<int>(0x14489a384), at<int>(kLightStill), at<int>(0x14489a388));
+  for (int f = 0; f < 2; f++) {
+    const uintptr_t frame = va(kFrames) + uintptr_t(f) * kFrameSize;
+    logf("picture data %d: model surfaces %x of 40000, sorted %x of 4000, lit surfaces %x, effects %x", f, mem<uint32_t>(frame, 0x41994), mem<uint32_t>(frame, 0x41990), mem<uint32_t>(frame, 0x419a0),
+         mem<uint32_t>(frame, 0x419ac));
+  }
+}
+#endif
 bool local_start(const char* map, int skill, bool roleP2) {
   if (at<int>(0x140533cb8) >= 3) return logf("start refused: already in a match"), false;
   auto setup = reinterpret_cast<void (*)(int, void*, NetAdr*, int, void*, int, void*, int)>(va(0x140203190));
@@ -2203,6 +2324,7 @@ bool local_start(const char* map, int skill, bool roleP2) {
   for (const uintptr_t d : {0x1419c5ee0ull, 0x1419c5f00ull, 0x1419c5f08ull})
     if (void* v = at<void*>(d)) setInt(v, skill);
   bigger_batch_buffers(-1);
+  if (g_shareLight) share_light(true);
   for (BytePatch& b : g_guestPatches) set_patch(b, true);
   g_local = g_p2Wanted = true;
   g_views = 2;
@@ -2220,6 +2342,7 @@ void local_stop() {  // back at the menus
   at<uint8_t>(0x14192d7e3) = at<uint8_t>(0x14192d8f4) = 0;  // no longer waiting for a guest
   reinterpret_cast<void (*)(const char*, bool)>(va(0x14026d850))("solo_play", true);  // else the game opens the menu for two computers
   p2_new_round();
+  if (g_shareLight) share_light(false);
   for (BytePatch& b : g_guestPatches) set_patch(b, false);
   logf("local co-op ended");
 }
@@ -2594,6 +2717,8 @@ void run_line(char* line) {
     int p = 0, ms = 0;
     sscanf(line + 5, "%d %d", &p, &ms);
     g_aimPlayer = p, g_aimUntil = GetTickCount() + ms;
+  } else if (!strcmp(line, "!limits")) {
+    tell_limits();
   } else if (!strcmp(line, "!hudmenus")) {
     for (int i = 0; i < at<int>(kHudMenus + 0x1438); i++)
       if (const uintptr_t m = at<uintptr_t>(kHudMenus + 0x38 + i * 8); m && (mem<int>(m, 0x50) & 4)) logf("hud menu %d %s%s, flags %x %x", i, mem<const char*>(m, 0) ? mem<const char*>(m, 0) : "-", menu_is_open(m) ? " (open)" : "", mem<int>(m, 0x4c), mem<int>(m, 0x50));
@@ -2703,6 +2828,7 @@ DWORD WINAPI init(void*) {
   for (const uintptr_t site : {0x14005ba12, 0x14005c484})
     logf("clear of a view: %s", patch_call(site, 0x140051070, reinterpret_cast<void*>(hook_clear)) ? "ok" : "FAILED");
   logf("batches of both views: %s", install_lock_batches() ? "ok" : "FAILED");
+  logf("room for two halves: %s", install_room() ? "ok" : "FAILED");
   logf("shadows for two views: %s", shadows_init() ? "ok" : "off while split");
   logf("controllers: %s", install_input() ? "ok" : "FAILED");
   logf("button pictures: %s", install_buttons() ? "ok" : "FAILED, names instead");
