@@ -3028,6 +3028,27 @@ void tell_flash() {  // +0x46c number of the shellshock, +0x470 start, +0x474 le
   }
   g_flashTell = 0;
 }
+char g_find[40] = "";  // "!find TEXT": things of the mission with a name that contains it
+void find_things() {
+  const uintptr_t names = at<uintptr_t>(0x141466008);
+  int left = 40;
+  for (int i = 2; i < 0x7fe && left; i++) {
+    const uintptr_t e = va(kGentities) + uintptr_t(i) * 0x2a0;
+    if (!mem<uint8_t>(e, 0xb0)) continue;
+    for (int o = 0x100; o < 0x2a0; o += 2) {
+      const uint16_t n = mem<uint16_t>(e, o);
+      if (n < 2) continue;
+      const char* s = reinterpret_cast<const char*>(names + 4 + uintptr_t(n) * 16);
+      if (strnlen(s, 64) > 60 || !strstr(s, g_find)) continue;
+      const float* p = &mem<float>(e, 0xe8);
+      logf("FIND %d +%x %s at %.0f %.0f %.0f", i, o, s, p[0], p[1], p[2]);
+      left--;
+      break;
+    }
+  }
+  logf("FIND done");
+  g_find[0] = 0;
+}
 float g_put[6] = {};  // "!put PLAYER X Y Z YAW PITCH"
 void put_player() {
   const int p = int(g_put[0]) - 1;
@@ -3066,6 +3087,7 @@ void hook_sv_frame(int msec) {  // also runs while the game waits for a guest to
     if (g_killAll && two_players() && !at<uint8_t>(0x14192d7e3)) kill_all();
     if (g_hurt && two_players()) hurt_player();
     if (g_put[0] > 0 && two_players()) put_player();
+    if (g_find[0] && two_players()) find_things();
     if (g_flashTell && two_players()) tell_flash();
     if (g_flash && two_players() && !at<uint8_t>(0x14192d7e3)) flash_player();
     for (int p = 0; p < 2 && g_god && two_players(); p++) mem<int>(server_ps(p), 0x14c) = mem<int>(va(kGentities) + uintptr_t(p) * 0x2a0, 0x164) = 100;
@@ -3498,6 +3520,9 @@ void run_line(char* line) {
     g_hurt = atoi(line + 6) == 2 ? 2 : 1;
   } else if (!strncmp(line, "!trace ", 7)) {
     g_trace = atoi(line + 7) != 0;
+  } else if (!strncmp(line, "!find ", 6)) {
+    snprintf(g_find, sizeof g_find, "%s", line + 6);
+    g_find[strcspn(g_find, "\r\n")] = 0;
   } else if (!strncmp(line, "!put ", 5)) {
     sscanf(line + 5, "%f %f %f %f %f %f", g_put, g_put + 1, g_put + 2, g_put + 3, g_put + 4, g_put + 5);
   } else if (!strncmp(line, "!flash ", 7)) {
@@ -3527,6 +3552,7 @@ void run_line(char* line) {
     for (int i = 0; i < 2; i++)
       logf("camera %d: at %.0f %.0f %.0f, yaw %.1f, pitch %.1f", i + 1, g_viewPos[i][0], g_viewPos[i][1], g_viewPos[i][2],
            atan2f(g_viewDir[i][1], g_viewDir[i][0]) * 57.29578f, -asinf(g_viewDir[i][2]) * 57.29578f);
+    for (int p = 0; p < 2; p++) logf("use %d: hint %d entity %d text %d", p + 1, mem<int>(server_ps(p), 0x1a0), mem<int>(server_ps(p), 0x1a8), mem<int>(server_ps(p), 0x1a4));
     logf("players %d, slot 2 state %d, level time %d, split %d", at<int>(0x1403c3eb0), at<int>(0x1419b0320), at<int>(0x140d96ec8), g_split);
   } else {
     reinterpret_cast<void (*)(int, int, const char*)>(va(0x1401ef150))(0, 0, line);
