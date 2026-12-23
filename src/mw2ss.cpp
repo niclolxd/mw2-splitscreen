@@ -947,6 +947,9 @@ void p2_queue(uintptr_t ps, P2Input i) {
   g_p2.last = i;
   p2_push_cmd(p2_command(ps, i, i.time));
 }
+// Is the missile player 2 steers in their picture, too? The server part links it earlier: what they steered until then turned the missile
+// but not their view (0x1400bef60 adds up the commands from its first picture on), and it flew beside the crosshair from there on.
+bool p2_sees_remote();
 void p2_frame() {  // once per picture
   static Clock clock;
   const float dt = clock.step();
@@ -1027,8 +1030,10 @@ void p2_frame() {  // once per picture
     float rx, ry;
     stick2(pad.now.rx, pad.now.ry, 0.2f, rx, ry);
     i.buttons |= B_REMOTE;
-    i.remotePitch = axis8((pad.invert ? 1.f : -1.f) * ry);
-    i.remoteYaw = axis8(-rx);
+    if (p2_sees_remote()) {
+      i.remotePitch = axis8((pad.invert ? 1.f : -1.f) * ry);
+      i.remoteYaw = axis8(-rx);
+    }
   }
   p2_weapon(ps, i.buttons);
   i.weapon = g_p2.sel;
@@ -1326,6 +1331,7 @@ void end_hint_draw();
 float ui_width(const char* s, float scale);
 void p2_menu_frame();
 void p2_menu_draw();
+void repair_strings();
 void input_frame() {  // in hook_frame, before the picture is made
   pads_poll();
   settings_input();
@@ -1334,6 +1340,7 @@ void input_frame() {  // in hook_frame, before the picture is made
   tell_remote();
   test_aim();
 #endif
+  repair_strings();
   p2_menu_frame();
   p1_buttons();
   p2_frame();
@@ -1510,6 +1517,31 @@ template <class F> void each_string(F f) {
   for (int n = 0x50; n < 0x70; n++) one(n);
   for (int n = 0x890; n <= 0x892; n++) one(n);
 }
+// Sometimes the order that a text has changed never arrives, for player 1 neither: seen with the targets of the Predator, whose boxes
+// stayed when the server part had none left. Both parts run here: what is still different after a while is put right as the order
+// would have done it (0x1400c97e0). Player 1's client game is in place.
+void repair_strings() {
+  static DWORD since[0x46] = {};
+  if (!two_players()) return memset(since, 0, sizeof since), void();
+  int k = 0;
+  each_string([&](int n, uint32_t&, uint32_t) {
+    DWORD& t = since[k++];
+    auto text = reinterpret_cast<const char* (*)(int)>(va(0x14021a370));
+    uint16_t& mine = at<uint16_t>(0x1405d8d02 + uintptr_t(n) * 2);
+    const uint16_t theirs = at<uint16_t>(0x1419b58f2 + uintptr_t(n) * 2);
+    const char *a = text(mine), *b = text(theirs);
+    if (mine == theirs || !a || !b || !strcmp(a, b)) return void(t = 0);
+    if (!t) return void(t = GetTickCount() | 1);
+    if (GetTickCount() - t < 700) return;
+    t = 0;
+    logf("text %x was not told: \"%.60s\" is \"%.60s\"", n, a, b);
+    char own[1024];
+    snprintf(own, sizeof own, "%s", b);
+    reinterpret_cast<void (*)(unsigned)>(va(0x14021a8b0))(mine);
+    mine = reinterpret_cast<uint16_t (*)(const char*, int, int)>(va(0x14021b2d0))(own, 0, 0x14);
+    reinterpret_cast<void (*)(int, int)>(va(0x1400b4460))(0, n);
+  });
+}
 void p2_strings() {
   each_string([](int n, uint32_t& was, uint32_t is) {
     if (was == is) return;
@@ -1534,6 +1566,10 @@ void run_p2_commands() {  // player 2's client game is in place
   g_orderCount = 0;
 }
 
+bool p2_sees_remote() {  // player 2's copy is not in place
+  const uint8_t* ps = g_own + (kPs - kCg);
+  return g_cg2 && (*reinterpret_cast<const uint32_t*>(ps + 0xc) & 0x80000) && *reinterpret_cast<const int*>(ps + 0x44) != 0x7ff;
+}
 // The first time: a copy of player 1's client game with player 2's state and no gun yet. Player 1's is in place.
 void p2_begin() {
   uint8_t* q = g_own;
