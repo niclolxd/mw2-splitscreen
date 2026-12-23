@@ -33,7 +33,7 @@ CONTROLS (both players)
   D-pad       equipment         START        pause (for both players)
 
 SETTINGS
-mw2ss.cfg in the game folder (made the first time): sensitivity, inverted look and aim assist for each player, and the size
+mw2ss.cfg in the game folder (made the first time): sensitivity, inverted look, aim assist and field of view for each player, and the size
 of the texts on screen. Open it with a text editor while the game is closed.
 
 FILES
