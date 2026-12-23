@@ -1,5 +1,9 @@
 # Changes
 
+## v0.1.2 (2026-12-23)
+
+- Snowmobiles: player 2 has their own camera. Before, their view turned with player 1's snowmobile.
+
 ## v0.1.1 (2026-12-23)
 
 - Player 2 as the gunner of the AC-130 no longer sees player 1's picture shine through; a flashbang whitens their own half.

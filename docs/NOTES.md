@@ -54,3 +54,8 @@ in the lower half is the way to try first.
 - Room for two halves: the surface pool of moving models lies in own memory (37 places with its number: as it is, divided by 4, and
   cut to 16 bits as 0x2980), light places 3072 standing / 1024 moving while two play. `!limits` then reports nothing.
 - End screen (coop_eog_summary) opens for player 1 over both halves; one update of the sounds per picture.
+
+Vehicle camera: 0x14027f9e0 (called at 0x1400bed1c) smooths its angles and distance in 0x141b761a8, 0x38 bytes for each local client.
+Both halves are local client 0, so the block belongs to the swapped regions (kOwn). The other small values that client functions keep outside
+the client game (0x14052c190 step smoothing, 0x14052c6d0 free camera, 0x1403fdf50 characters on the compass) are set anew each call or the
+same for both. Bullets from a snowmobile do not follow the camera for player 1 either.
