@@ -37,3 +37,7 @@ in the lower half is the way to try first.
   - every view clears the whole picture: the second keeps the colours (clear 0x140051070, sites 0x14005ba12 and 0x14005c484).
 - Open: with *different* cameras the upper half lacks part of the buildings and ground; probably the list of what is visible
   is kept once and overwritten by the second view. Then the shadows, then a real second player.
+- **Both views are complete with different cameras, and shadows work** (`sm_enable 1`), tried in the Contingency snow mission:
+  - batched world indices share one buffer that each view emptied (0x140005bb7): later views now add theirs behind.
+  - one renderer frame has room for the lists of one view with shadows: the second gets its own memory, and the parts every
+    view overwrites are kept and put back before it is drawn (`kViewParts`).

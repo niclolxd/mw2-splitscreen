@@ -92,6 +92,87 @@ int g_views = 1;  // "!views N": 1 as the game does it; 2 the same picture in bo
 
 int g_pass = 0;  // which half is being built and drawn: 0 the upper, 1 the lower
 
+// ---- one renderer frame has room for the lists of ONE view with shadows: give the second its own ----
+// Frame data (0x14410fd00 while it is built, 0x144358f58 while it is drawn; two copies, 0x13d700 apart).
+constexpr uintptr_t kFrames = 0x14458fb00, kFrameSize = 0x13d700;
+// Parts that every view writes anew at the same place: kept per view, put back before that view is drawn.
+// Not in here: 0x41990..0x41a67 (counters, number of views, command list), which belong to the whole frame.
+struct Part { uint32_t at, size; };
+constexpr Part kViewParts[] = {
+    {0x0, 0x1100},        // per light: how to draw its surfaces; +0x1000 a list of the view (view +0x940)
+    {0x41970, 0x20},      // which lights have a shadow map
+    {0x41a68, 0xf08},     // sun shadow +0x41ec0, spot shadows +0x421e0 (number) and +0x421f0 (4 x 0x1e0)
+    {0x73780, 0xd800},    // two lists of the view (view +0x4c8, +0x4d8)
+    {0xdef80, 0x6000},    // a list (view +0x930) and the bits of the moving models (+0xdf380)
+    {0x104f80, 0x4800},   // the lights, 0x48 each, 256 at most
+};
+constexpr uint32_t kPartsSize = 0x1100 + 0x20 + 0xf08 + 0xd800 + 0x6000 + 0x4800;
+constexpr uint32_t kPoolA = 0x40000, kPoolB = 0x20000, kPoolC = 0x40000, kPoolD = 0x40000;
+uint8_t* g_above = nullptr;  // two frames x (pool A, pool B), above the game in memory
+uint8_t* g_below = nullptr;  // two frames x (pool C, pool D), below it
+uint8_t* g_kept = nullptr;   // two frames x two views x kPartsSize
+bool g_shadowsSplit = false;
+
+int frame_index(uintptr_t frame) {
+  if (frame == va(kFrames)) return 0;
+  if (frame == va(kFrames) + kFrameSize) return 1;
+  return -1;
+}
+uint8_t* alloc_side(bool above, size_t size) {  // less than 4 GB from the frame data
+  const uintptr_t start = va(kFrames) & ~uintptr_t(0xffff);
+  for (uintptr_t off = 0x10000; off < 0xe0000000; off += 0x10000)
+    if (void* p = VirtualAlloc(reinterpret_cast<void*>(above ? start + off : start - off), size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE))
+      return static_cast<uint8_t*>(p);
+  return nullptr;
+}
+bool shadows_init() {  // in init(), after g_base is known
+  g_above = alloc_side(true, 2 * (kPoolA + kPoolB));
+  g_below = alloc_side(false, 2 * (kPoolC + kPoolD));
+  g_kept = static_cast<uint8_t*>(VirtualAlloc(nullptr, 4 * kPartsSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+  return g_shadowsSplit = g_above && g_below && g_kept;
+}
+// Before the second view is built: its lists go to our memory. The game adds a counter to the start of a pool and
+// takes the counters of A and B as unsigned, those of C and D as signed numbers (C counts words, D 32 bytes).
+void second_view_pools() {
+  const uintptr_t f = at<uintptr_t>(0x14410fd00);
+  const int n = frame_index(f);
+  if (n < 0) return;
+  uint8_t* up = g_above + n * (kPoolA + kPoolB);
+  uint8_t* down = g_below + n * (kPoolC + kPoolD);
+  *reinterpret_cast<uint32_t*>(f + 0x41964) = uint32_t(reinterpret_cast<uintptr_t>(up) - (f + 0xb7f80));
+  *reinterpret_cast<uint32_t*>(f + 0x41968) = uint32_t(reinterpret_cast<uintptr_t>(up) + kPoolA - (f + 0xd2f80));
+  *reinterpret_cast<int32_t*>(f + 0x41960) = int32_t((intptr_t(down) - intptr_t(f + 0x80f80)) / 2);
+  *reinterpret_cast<int32_t*>(f + 0x4196c) = int32_t((intptr_t(down) + kPoolC - intptr_t(f + 0x9b780)) / 32);
+}
+void view_parts(uintptr_t frame, int view, bool keep) {
+  const int n = frame_index(frame);
+  if (n < 0 || view < 0 || view > 1) return;
+  uint8_t* mine = g_kept + (n * 2 + view) * kPartsSize;
+  for (const Part& p : kViewParts) {
+    auto theirs = reinterpret_cast<uint8_t*>(frame + p.at);
+    if (keep) memcpy(mine, theirs, p.size);
+    else memcpy(theirs, mine, p.size);
+    mine += p.size;
+  }
+}
+// The 3D view of one half. Without our memory: no shadows while the screen is split. The game reads the setting only
+// while it builds a view, so its byte is changed just for that; the setting itself and config.cfg stay as they are.
+void render_half(Refdef* r) {
+  auto render = reinterpret_cast<void (*)(Refdef*)>(va(0x1400ca4b0));
+  if (g_shadowsSplit) {
+    if (g_pass) second_view_pools();
+    render(r);
+    view_parts(at<uintptr_t>(0x14410fd00), g_pass, true);
+    return;
+  }
+  uint8_t& shadows = *reinterpret_cast<uint8_t*>(at<uintptr_t>(0x144116118) + 0x10);  // sm_enable
+  const uint8_t was = shadows;
+  shadows = 0;
+  render(r);
+  shadows = was;
+}
+
+
 void hook_scene(Refdef* r) {  // 0x140094257: the end of 0x1400941b0
   auto render = reinterpret_cast<void (*)(Refdef*)>(va(0x1400ca4b0));
   static int said = 0;
@@ -106,7 +187,7 @@ void hook_scene(Refdef* r) {  // 0x140094257: the end of 0x1400941b0
       r->axis[i] = was.axis[3 + i];
       r->axis[3 + i] = -was.axis[i];
     }
-  render(r);
+  render_half(r);
   *r = was;
 }
 // It also begins the frame of the renderer, which empties all lists: only for the first half, or the first half's things are gone
@@ -133,13 +214,59 @@ void hook_prepare_view(uintptr_t last) {  // calls of 0x14005c620
   const uintptr_t views = *reinterpret_cast<uintptr_t*>(frame + 0x41a38);
   const uint32_t count = *reinterpret_cast<uint32_t*>(frame + 0x41a34);
   if (count < 2 || count > 4) return prepare(last);
-  for (g_preparing = 0; g_preparing < int(count); g_preparing++) prepare(views + uintptr_t(g_preparing) * 0x13a0);
+  uint32_t& number = *reinterpret_cast<uint32_t*>(frame + 0x41a30);  // sun flare and glare are kept per view
+  const uint32_t was = number;
+  for (g_preparing = 0; g_preparing < int(count); g_preparing++) {
+    number = g_preparing;
+    if (g_shadowsSplit) view_parts(frame, g_preparing, false);
+    prepare(views + uintptr_t(g_preparing) * 0x13a0);
+  }
+  number = was;
   g_preparing = 0;
 }
 // Each view begins by clearing the picture, all of it: the second would wipe the first. It clears only the depth.
 void hook_clear(uintptr_t device, uint8_t what, float* colour, uint32_t depth, uint8_t stencil) {
   if (g_preparing) what &= ~1;  // D3DCLEAR_TARGET
   reinterpret_cast<void (*)(uintptr_t, uint8_t, float*, uint32_t, uint8_t)>(va(0x140051070))(device, what, colour, depth, stencil);
+}
+
+// The world's indices are batched into one buffer per frame. Every view emptied it: the first view then drew with the
+// indices of the second. Later views add theirs behind.
+struct BatchBuffer { int used, capacity; void** ib; void* data; };
+void hook_lock_batches() {  // in place of 0x140005bb7..0x140005c00
+  BatchBuffer* b = at<BatchBuffer*>(0x144116558);
+  const bool first = *reinterpret_cast<int*>(at<uintptr_t>(0x14410fd00) + 0x41a30) == 0;
+  void* data = nullptr;
+  auto lock = reinterpret_cast<long (*)(void*, unsigned, unsigned, void**, unsigned long)>((*reinterpret_cast<void***>(b->ib))[11]);
+  const long hr = lock(b->ib, 0, unsigned(b->capacity) * 2, &data, first ? 0x2000 : 0x1000);
+  if (hr < 0) logf("batch buffer: lock failed %lx", hr), data = nullptr;
+  b->data = data;
+  if (first) b->used = 0;
+  if (!data) b->used = b->capacity;  // full: the game then draws without batches
+}
+bool install_lock_batches() {
+  auto p = reinterpret_cast<uint8_t*>(va(0x140005bb7));
+  static const uint8_t want[] = {0x48, 0x8b, 0x05, 0x9a, 0x09, 0x11, 0x04, 0x4c, 0x8d, 0x4c, 0x24, 0x60, 0x33, 0xd2,
+                                 0xc7, 0x44, 0x24, 0x20, 0x00, 0x20, 0x00, 0x00};
+  static const uint8_t end[] = {0x48, 0x8b, 0x05, 0x5a, 0x09, 0x11, 0x04, 0x44, 0x89, 0x20};  // 0x140005bf7
+  if (memcmp(p, want, sizeof want) || memcmp(p + 0x40, end, sizeof end) || !g_stubs || g_stubUsed + 16 > 0x1000) return false;
+  uint8_t* s = g_stubs + g_stubUsed;
+  g_stubUsed += 16;
+  const uint8_t jmp[6] = {0xFF, 0x25, 0, 0, 0, 0};
+  void* hook = reinterpret_cast<void*>(hook_lock_batches);
+  memcpy(s, jmp, 6);
+  memcpy(s + 6, &hook, 8);
+  const intptr_t rel = reinterpret_cast<intptr_t>(s) - (reinterpret_cast<intptr_t>(p) + 5);
+  if (rel != static_cast<int32_t>(rel)) return false;
+  uint8_t code[7] = {0xE8, 0, 0, 0, 0, 0xEB, 0x43};  // call ours; jmp 0x140005c01
+  const int32_t rel32 = static_cast<int32_t>(rel);
+  memcpy(code + 1, &rel32, 4);
+  DWORD old;
+  VirtualProtect(p, sizeof code, PAGE_EXECUTE_READWRITE, &old);
+  memcpy(p, code, sizeof code);
+  VirtualProtect(p, sizeof code, old, &old);
+  FlushInstructionCache(GetCurrentProcess(), p, sizeof code);
+  return true;
 }
 
 // ---- frame hook and test commands ----
@@ -190,6 +317,8 @@ DWORD WINAPI init(void*) {
     logf("views prepared: %s", patch_call(site, 0x14005c620, reinterpret_cast<void*>(hook_prepare_view)) ? "ok" : "FAILED");
   for (const uintptr_t site : {0x14005ba12, 0x14005c484})
     logf("clear of a view: %s", patch_call(site, 0x140051070, reinterpret_cast<void*>(hook_clear)) ? "ok" : "FAILED");
+  logf("batches of both views: %s", install_lock_batches() ? "ok" : "FAILED");
+  logf("shadows for two views: %s", shadows_init() ? "ok" : "off while split");
   logf("view hook: %s", patch_call(0x140094257, 0x1400ca4b0, reinterpret_cast<void*>(hook_scene)) ? "ok" : "FAILED");
   return 0;
 }
