@@ -553,6 +553,8 @@ struct Fake { bool on = false; XPad pad{}; DWORD until = 0; } g_fake[2];
 void p2_push_cmd(const UserCmd& c);
 extern float g_p2View[3];
 extern bool g_p2Angles;
+float g_p2Sway[5] = {};  // player 2's gun: pitch and yaw beside the view, and the place the shots start from
+constexpr int kP2Queue = 100;
 void pads_poll() {
   static DWORD scan = 0;
   hid_is_double();
@@ -743,11 +745,15 @@ void p1_buttons() {  // once per picture, before the game builds the command
     static const struct { WORD button; int key; } kMenu[] = {{X_UP, 0x9a}, {X_DOWN, 0x9b}, {X_LEFT, 0x9c}, {X_RIGHT, 0x9d}, {X_A, 0xd}, {X_B, 0x1b}, {X_START, 0x1b}};
     static WORD was = 0;
     static DWORD next = 0;
-    WORD b = p.now.buttons;  // the left stick is a d-pad here
-    if (p.now.ly > 18000) b |= X_UP;
-    if (p.now.ly < -18000) b |= X_DOWN;
-    if (p.now.lx < -18000) b |= X_LEFT;
-    if (p.now.lx > 18000) b |= X_RIGHT;
+    WORD b = 0;
+    for (int k = 0; k < (match && g_local ? 2 : 1); k++) {  // the pause menu listens to both players
+      const XPad& m = g_pads[k].now;
+      b |= m.buttons;
+      if (m.ly > 18000) b |= X_UP;  // the left stick is a d-pad here
+      if (m.ly < -18000) b |= X_DOWN;
+      if (m.lx < -18000) b |= X_LEFT;
+      if (m.lx > 18000) b |= X_RIGHT;
+    }
     if (!menuWas) was = b;  // still down from the match
     const DWORD t = GetTickCount();
     for (const auto& k : kMenu) {
@@ -758,7 +764,13 @@ void p1_buttons() {  // once per picture, before the game builds the command
     was = b;
     p.held |= p.now.buttons;  // what is down when the menu closes does nothing in the match
   } else if (match) {
-    if (p.pressed & X_START) menu_key(0x1b);
+    static bool had[2] = {};  // a controller that drops out pauses the match, once
+    bool lost = false;
+    for (int k = 0; k < 2; k++) {
+      if (had[k] && !g_pads[k].on) lost = true, logf("player %d's controller is gone: pause", k + 1);
+      had[k] = g_local && g_pads[k].on;
+    }
+    if ((p.pressed & X_START) || (g_local && (g_pads[1].pressed & X_START)) || lost) menu_key(0x1b);
     if (p.pressed & X_Y) game_key(64, 1102);  // weapnext
   }
   menuWas = menu;
@@ -804,10 +816,11 @@ struct P2Input {
   uint32_t buttons;
   float pitch, yaw;  // as in the command: without the playerState's delta angles
   int8_t forward, right, remotePitch, remoteYaw;
+  int time = 0;  // of the picture, as in player 1's command of the same picture
 };
 struct P2 {
   CRITICAL_SECTION lock;
-  P2Input q[40];
+  P2Input q[kP2Queue];
   int n = 0;
   P2Input last{};
   int keys[32];  // commands to tell the mission about
@@ -832,6 +845,36 @@ float p2_zoom(uintptr_t ps) {  // as 0x1400bc1e0 for player 1
   if (const float aimed = v ? mem<float>(v, 0x28) : 0.f; aimed > 1.f && aimed < fov) fov += (aimed - fov) * mem<float>(ps, 0x2c0);
   return tanf(fov * 0.00872665f) / 0.63707f;
 }
+int p2_gun_over(uintptr_t ps, int launcher);
+int weapon_type(int w);
+UserCmd p2_command(uintptr_t ps, const P2Input& k, int time) {
+  UserCmd c{};
+  c.serverTime = time;
+  c.buttons = int(k.buttons);
+  c.angles[0] = int(floorf(k.pitch * 182.04445f + 0.5f)) & 0xffff;
+  c.angles[1] = int(floorf(k.yaw * 182.04445f + 0.5f)) & 0xffff;
+  c.weapon = uint16_t(g_p2.sel);
+  c.weaponPrimary = weapon_type(g_p2.sel) == 3 ? uint16_t(p2_gun_over(ps, g_p2.sel)) : 0;
+  c.offhand = uint16_t(mem<int>(ps, 0x2a8));
+  c.forward = k.forward;
+  c.right = k.right;
+  c.gunPitch = norm180(k.pitch + mem<float>(ps, 0x60) + g_p2Sway[0]);
+  c.gunYaw = norm180(k.yaw + mem<float>(ps, 0x64) + g_p2Sway[1]);
+  memcpy(c.gunOrigin, g_p2Sway + 2, sizeof c.gunOrigin);
+  c.remotePitch = k.remotePitch;
+  c.remoteYaw = k.remoteYaw;
+  return c;
+}
+// One command per picture, with the time player 1's of the same picture gets: the server part runs it later, and until then the
+// game moves player 2 ahead in their own half as it does player 1 (0x1400b2330).
+void p2_queue(uintptr_t ps, P2Input i) {
+  i.time = at<int>(0x1419ada80);
+  while (g_p2.n && g_p2.q[g_p2.n - 1].time >= i.time) g_p2.n--;  // the same millisecond, or the clock began anew
+  if (g_p2.n && (g_p2.n == kP2Queue || (g_p2.n >= 30 && g_p2.q[g_p2.n - 1].buttons == i.buttons))) g_p2.n--;
+  g_p2.q[g_p2.n++] = i;
+  g_p2.last = i;
+  p2_push_cmd(p2_command(ps, i, i.time));
+}
 void p2_frame() {  // once per picture
   static Clock clock;
   const float dt = clock.step();
@@ -841,16 +884,17 @@ void p2_frame() {  // once per picture
   if (!ps || g_p2Paused || menu_has_input() || !pad.on) {
     if (!ps) g_p2.angles = g_p2Angles = false;
     pad.held |= pad.now.buttons;
-    g_p2.n = 0;
-    g_p2.last.buttons = 0;
+    g_p2.last.buttons = g_p2.stance == 1 ? B_CROUCH : g_p2.stance == 2 ? B_PRONE : 0;  // stay as they are
     g_p2.last.forward = g_p2.last.right = g_p2.last.remotePitch = g_p2.last.remoteYaw = 0;
+    if (ps && g_p2.angles) p2_queue(ps, g_p2.last);
+    else g_p2.n = 0;
     LeaveCriticalSection(&g_p2.lock);
     return;
   }
   if (!g_p2.angles) {  // go on from the last angles the server has
     g_p2.pitch = mem<int>(ps, 0xacb0) * (360.f / 65536.f);
     g_p2.yaw = mem<int>(ps, 0xacb4) * (360.f / 65536.f);
-    g_p2.last = P2Input{0, g_p2.pitch, g_p2.yaw, 0, 0, 0, 0};
+    g_p2.last = P2Input{0, g_p2.pitch, g_p2.yaw, 0, 0, 0, 0, 0};
     g_p2.seq = mem<int>(ps, 0xb0);
     g_p2.angles = true;
   }
@@ -902,7 +946,7 @@ void p2_frame() {  // once per picture
   g_p2.fire = fire;
   g_p2.aim = aim;
   stick2(pad.now.lx, pad.now.ly, 0.2f, mx, my);
-  P2Input i{b, g_p2.pitch, g_p2.yaw, int8_t(my * 127.f), int8_t(mx * 127.f), 0, 0};
+  P2Input i{b, g_p2.pitch, g_p2.yaw, int8_t(my * 127.f), int8_t(mx * 127.f), 0, 0, 0};
   if (remote) {
     float rx, ry;
     stick2(pad.now.rx, pad.now.ry, 0.2f, rx, ry);
@@ -910,10 +954,7 @@ void p2_frame() {  // once per picture
     i.remotePitch = axis8((pad.invert ? 1.f : -1.f) * ry);
     i.remoteYaw = axis8(-rx);
   }
-  // many pictures per server frame: join those with equal buttons, no press or release gets lost
-  if (g_p2.n && (g_p2.n == 40 || (g_p2.n >= 12 && g_p2.q[g_p2.n - 1].buttons == i.buttons))) g_p2.n--;
-  g_p2.q[g_p2.n++] = i;
-  g_p2.last = i;
+  p2_queue(ps, i);
   LeaveCriticalSection(&g_p2.lock);
 }
 
@@ -1015,36 +1056,28 @@ void hook_pull_input() {  // 0x140173f0e and 0x1401745b6: the server part takes 
       reinterpret_cast<void (*)(int, const char*)>(va(0x140166710))(1, s);
     }
     g_p2.nKeys = 0;
-    if (!g_p2.angles) g_p2.last = P2Input{0, mem<int>(ps, 0xacb0) * (360.f / 65536.f), mem<int>(ps, 0xacb4) * (360.f / 65536.f), 0, 0, 0, 0};
-    if (!g_p2.n) g_p2.q[g_p2.n++] = g_p2.last;  // no picture since: buttons are still down
-    int n = g_p2.n;
-    if (n > now - last) n = now - last;  // at least 1 ms each, the newest ones count
-    if (now - last > 200) n = 1;         // the first one after loading
+    if (!g_p2.angles) g_p2.last = P2Input{0, mem<int>(ps, 0xacb0) * (360.f / 65536.f), mem<int>(ps, 0xacb4) * (360.f / 65536.f), 0, 0, 0, 0, 0};
     uint32_t extra = 0;
     p2_weapon(ps, extra);
-    for (int i = 0; i < n; i++) {
-      const P2Input& k = g_p2.q[g_p2.n - n + i];
-      uint32_t b = k.buttons;
-      if (i) b = (b & ~(B_CROUCH | B_PRONE)) | (g_p2.last.buttons & (B_CROUCH | B_PRONE));  // the game may just have changed the stance
-      UserCmd c{};
-      c.serverTime = last + int((long long)(now - last) * (i + 1) / n);
-      c.buttons = int(b | extra);
-      c.angles[0] = int(floorf(k.pitch * 182.04445f + 0.5f)) & 0xffff;
-      c.angles[1] = int(floorf(k.yaw * 182.04445f + 0.5f)) & 0xffff;
-      c.weapon = uint16_t(g_p2.sel);
-      c.weaponPrimary = weapon_type(g_p2.sel) == 3 ? uint16_t(p2_gun_over(ps, g_p2.sel)) : 0;
-      c.offhand = uint16_t(mem<int>(ps, 0x2a8));
-      c.forward = k.forward;
-      c.right = k.right;
-      c.gunPitch = norm180(k.pitch + mem<float>(ps, 0x60));  // plus the sway of player 2's gun, once it is drawn
-      c.gunYaw = norm180(k.yaw + mem<float>(ps, 0x64));
-      c.remotePitch = k.remotePitch;
-      c.remoteYaw = k.remoteYaw;
+    int done = last;
+    auto run = [&](P2Input k, int time) {
+      k.buttons |= extra;
+      UserCmd c = p2_command(ps, k, time);
       reinterpret_cast<void (*)(int, UserCmd*)>(va(0x14022d000))(1, &c);
-      p2_push_cmd(c);
       p2_events(ps);
+      done = time;
+    };
+    int i = 0, first = -1;
+    for (; i < g_p2.n && g_p2.q[i].time <= now; i++) {
+      P2Input k = g_p2.q[i];
+      if (k.time <= done || now - k.time > 200) continue;  // old ones: from before a load
+      if (first < 0) first = i;
+      else k.buttons = (k.buttons & ~(B_CROUCH | B_PRONE)) | (g_p2.last.buttons & (B_CROUCH | B_PRONE));  // the game may just have changed the stance
+      run(k, k.time);
     }
-    g_p2.n = 0;
+    memmove(g_p2.q, g_p2.q + i, size_t(g_p2.n - i) * sizeof g_p2.q[0]);  // later than player 1's: next time
+    g_p2.n -= i;
+    if (done < now && first < 0) run(g_p2.last, now);  // no picture since: buttons are still down
   }
   LeaveCriticalSection(&g_p2.lock);
 }
@@ -1212,15 +1245,9 @@ void p2_snapshot(int time, int frame, float between, const uintptr_t* snaps) {
     reinterpret_cast<void (*)(int)>(va(0x1400c5fd0))(0);  // camouflage of the weapons
   }
   at<int>(kCg + 0x2fb20) = 0;  // 0x140097ea0
-  reinterpret_cast<void (*)(int, int, int)>(va(0x1400b2e80))(0, 0, 1);  // between the two states; no prediction yet
-  const uintptr_t next = at<uintptr_t>(0x14040cad8);
-  if (g_p2Angles) memcpy(reinterpret_cast<void*>(va(0x140422548)), g_p2View, 12);
-  auto body = reinterpret_cast<float*>(va(0x140441070 + 0x1a8 + 0x18));  // entity 1, as 0x1400b28b0 does for the viewer
-  memcpy(body, reinterpret_cast<void*>(va(0x14042245c)), 12);
-  at<float>(0x14042d344) = body[0];
-  at<float>(0x14042d348) = body[1];
-  at<float>(0x14042d34c) = body[2] + *reinterpret_cast<float*>(next + 0x118);
-  at<int>(0x14042d2d8) = 1;
+  // State, camera and body from the server's last word; 0x1400b2330 then runs the commands that are newer. The slots are swapped
+  // already, so this is about player 2.
+  reinterpret_cast<void (*)(int)>(va(0x1400b28b0))(0);
 }
 
 // Registered weapons: player 1's list grows during the mission, and an event of an unregistered weapon ends the game.
@@ -1245,6 +1272,9 @@ void hook_active_frame(int lc, int a, int b) {  // 0x1400d58fa
   // Player 2's shots are played from their own state below, not from the body as well.
   at<int>(0x140441070 + 0x1a8 + 0x194) = at<int>(0x140441070 + 0x1a8 + 0x170);
   frame(lc, a, b);
+  // The list of 2D commands of a view ends with a zero that the game writes once per picture. Without one here the upper half
+  // went on with player 2's list: their scope, damage and hints showed in both halves.
+  reinterpret_cast<void (*)()>(va(0x14000c800))();
 
   // Helpers still work on the first half (skins, effects) with pointers into the client game: let them finish.
   reinterpret_cast<void (*)(uintptr_t)>(va(0x1400301e0))(va(0x140030930));
@@ -1270,6 +1300,13 @@ void hook_active_frame(int lc, int a, int b) {  // 0x1400d58fa
 
   p2_snapshot(time, step, between, snaps);
   frame(0, 0, 0);
+  {  // where the gun points: 0x1400941b0 has just put it into the next command
+    const float pitch = norm180(at<float>(0x140533cf0) - at<float>(0x140422548)), yaw = norm180(at<float>(0x140533cf4) - at<float>(0x14042254c));
+    const bool sane = fabsf(pitch) < 20 && fabsf(yaw) < 20 && fabsf(at<float>(0x140533cf8)) + fabsf(at<float>(0x140533cfc)) + fabsf(at<float>(0x140533d00)) < 60;
+    g_p2Sway[0] = sane ? pitch : 0;
+    g_p2Sway[1] = sane ? yaw : 0;
+    for (int i = 0; i < 3; i++) g_p2Sway[2 + i] = sane ? at<float>(0x140533cf8 + i * 4) : 0;
+  }
   reinterpret_cast<void (*)(uintptr_t)>(va(0x1400301e0))(va(0x140030930));
 
   for (int i = 0; i < 2; i++) memcpy(reinterpret_cast<void*>(va(kSlots + i * kSlotSize)), slots[i], 12);
@@ -1305,14 +1342,15 @@ void hook_shellshock(uintptr_t lc, uintptr_t kind, int start, int length) {  // 
   }
   reinterpret_cast<void (*)(uintptr_t, uintptr_t, int, int)>(va(0x1400b7a20))(lc, kind, start, length);
 }
-void hook_predict(int lc) {  // 0x1400b2179: would move player 2 with player 1's commands
-  if (!g_inP2) reinterpret_cast<void (*)(int)>(va(0x1400b2330))(lc);
-}
 
 // The commands a view looks at (0x1400ca200 the last number, 0x1400ca300 one of them): player 2's own in their half.
 UserCmd g_p2Cmds[128];
 int g_p2CmdLast = 0;
-void p2_push_cmd(const UserCmd& c) { g_p2Cmds[(g_p2CmdLast + 1) & 127] = c, g_p2CmdLast++; }
+void p2_push_cmd(const UserCmd& c) {
+  if (g_p2CmdLast && g_p2Cmds[g_p2CmdLast & 127].serverTime > c.serverTime) g_p2CmdLast = 0;  // a restart
+  if (!g_p2CmdLast || g_p2Cmds[g_p2CmdLast & 127].serverTime != c.serverTime) g_p2CmdLast++;
+  g_p2Cmds[g_p2CmdLast & 127] = c;
+}
 int hook_cmd_last(int lc) { return g_inP2 ? g_p2CmdLast : at<int>(0x140535d20 + uintptr_t(lc) * 0xce9c); }
 uint64_t hook_cmd_get(int lc, int n, UserCmd* out) {
   const int last = hook_cmd_last(lc);
@@ -1324,13 +1362,55 @@ uint64_t hook_cmd_get(int lc, int n, UserCmd* out) {
   return 1;
 }
 
-// The HUD is laid out for the height of the half (0x1400db0b0); 0x140006356 draws it from inside the renderer, per view.
+// ---- the HUD of each half ----
+// 0x140006356 draws the HUD from inside the renderer, once per view. All of it is placed by the structure at 0x1405e0c60:
+// [0] [1] pixels per unit, [2] [3] the same for things that fill the picture, [4] [5] the reverse, [8] [9] width and height,
+// [0xa..0xd] [0x12..0x15] the safe edges in units, [0xe..0x11] [0x16..0x19] in pixels, [0x1a] left edge of the 4:3 area.
+// Made for half the height alone everything is half as big: texts are drawn larger by g_hudScale, the crosshair, the scope
+// and what fills the picture are not.
+float g_hudScale = 1.3f;  // "!hud 1.3"
+void hud_place(float scale) {
+  float* const p = &at<float>(0x1405e0c60);
+  const float w = float(at<int>(0x140548bfc)), h = float(at<int>(0x140548c00)) / 2;
+  // narrow edges instead of the safe area of a TV, whose settings are only changed for this calculation
+  float *safe[4], was[4];
+  for (int i = 0; i < 4; i++) {
+    static const uintptr_t dvars[4] = {0x1405e0b60, 0x1405e0b68, 0x1405e0b70, 0x1405e0b78};  // horizontal, vertical, twice
+    safe[i] = reinterpret_cast<float*>(at<uintptr_t>(dvars[i]) + 0x10);
+    was[i] = *safe[i];
+    *safe[i] = 1.f - 2.f * (i & 1 ? 16.f : 24.f) * (h / 360.f) / (i & 1 ? h : w);
+  }
+  reinterpret_cast<void (*)(float*, float, float, float, float, int, int)>(va(0x1400db0b0))(p, 0, 0, w, h, int(w), int(h));
+  for (int i = 0; i < 4; i++) *safe[i] = was[i];
+  p[0] *= scale;
+  p[1] *= scale;
+  for (const int i : {4, 5, 0xa, 0xb, 0xc, 0xd, 0x12, 0x13, 0x14, 0x15}) p[i] /= scale;
+  const float left = (w - 640.f * p[0]) / 2;
+  p[0x1a] = left > 0 ? left : 0;
+}
 void hook_draw_hud(int lc) {
-  const float w = float(at<int>(0x140548bfc)), h = float(at<int>(0x140548c00));
-  auto place = reinterpret_cast<void (*)(uintptr_t, float, float, float, float, int, int)>(va(0x1400db0b0));
-  if (g_split) place(va(0x1405e0c60), 0, 0, w, h / 2, int(w), int(h / 2));
+  if (g_split) hud_place(g_hudScale);
   reinterpret_cast<void (*)(int)>(va(0x140093ac0))(lc);
-  if (g_split) place(va(0x1405e0c60), 0, 0, w, h, int(w), int(h));
+  if (g_split) reinterpret_cast<void (*)()>(va(0x1400db060))();  // the whole screen again: the game's own call
+}
+// Crosshair with the scope (480 units high: exactly the half), and the grenade arrows around it.
+template <uintptr_t Fn> void hook_hud_centre(int lc) {
+  if (g_split) hud_place(1.f);
+  reinterpret_cast<void (*)(int)>(va(Fn))(lc);
+  if (g_split) hud_place(g_hudScale);
+}
+// Message windows: 0 notices, 1 bold ones, 2 what people say. That is the same for both: once, at the bottom of the screen.
+constexpr float kSubtitles = 0.76f;  // of the size in the normal game
+void hook_messages(int lc, int window, int x, int y, int alignX, int alignY, void* font, float scale, const float* colour, int style, int align, int mode) {  // 0x1402551a3
+  if (g_split && window == 2) {
+    if (g_pass == 0) return;
+    scale *= kSubtitles * 2.f / g_hudScale;
+  }
+  reinterpret_cast<void (*)(int, int, int, int, int, int, void*, float, const float*, int, int, int)>(va(0x1400cb4f0))(
+      lc, window, x, y, alignX, alignY, font, scale, colour, style, align, mode);
+}
+void hook_subtitle(int lc, const char* text, int ms, int width) {  // 0x1400a9719: smaller letters, longer lines
+  reinterpret_cast<void (*)(int, const char*, int, int)>(va(0x1400ca810))(lc, text, ms, g_split && width == 320 ? 443 : width);
 }
 
 void hook_bodies(int lc) {  // 0x1400bcc9c
@@ -1344,6 +1424,37 @@ void hook_own_things(uint32_t player) {  // 0x1400bcc3f
   if (g_inP2 && (g_try & 4)) player = 0;
   if (g_inP2 && (g_try & 8)) return;
   reinterpret_cast<void (*)(uint32_t)>(va(0x1400030d0))(player);
+}
+// Effects fixed to the gun in hand (object numbers 0x800, 0x801) are moved while player 1's half is built, when these numbers
+// mean player 1's gun. Player 2's start where the tag of their gun is now and stay there.
+void hook_gun_effect(uintptr_t fx, uint32_t object, uint32_t tag) {  // calls of 0x1400a1990
+  if (!g_inP2 || object < 0x800 || object > 0x801) return reinterpret_cast<void (*)(uintptr_t, uint32_t, uint32_t)>(va(0x1400a1990))(fx, object, tag);
+  const uintptr_t gun = reinterpret_cast<uintptr_t (*)(int, int)>(va(0x1401fece0))(int(object), 0);
+  float axis[9], at3[3];
+  if (!gun || !fx || !reinterpret_cast<uint8_t (*)(uintptr_t, uintptr_t, uint32_t, float*, float*)>(va(0x14009d610))(va(object & 1 ? 0x14043b688 : 0x14043b618), gun, tag, axis, at3)) return;
+  reinterpret_cast<void (*)(int, uintptr_t, int, float*, float*, uint32_t, uint8_t)>(va(0x14011a150))(0, fx, at<int>(0x14051dca8), at3, axis, 0x7ff, 0);
+}
+// Hints name the button of the player whose half is drawn.
+const char* button_of(const char* binding, bool ps) {
+  static const struct { const char *start, *ps, *xbox; } names[] = {
+      {"+activate", "SQUARE", "X"}, {"+usereload", "SQUARE", "X"}, {"+reload", "SQUARE", "X"}, {"+gostand", "CROSS", "A"},
+      {"+moveup", "CROSS", "A"}, {"+stance", "CIRCLE", "B"}, {"togglecrouch", "CIRCLE", "B"}, {"toggleprone", "CIRCLE", "B"},
+      {"gocrouch", "CIRCLE", "B"}, {"goprone", "CIRCLE", "B"}, {"+movedown", "CIRCLE", "B"}, {"+prone", "CIRCLE", "B"}, {"lowerstance", "CIRCLE", "B"},
+      {"raisestance", "CROSS", "A"}, {"weapnext", "TRIANGLE", "Y"}, {"+frag", "R1", "RB"}, {"+smoke", "L1", "LB"}, {"+attack", "R2", "RT"},
+      {"+speed", "L2", "LT"}, {"+toggleads", "L2", "LT"}, {"+throw", "L2", "LT"}, {"+melee_breath", "L3", "LS"}, {"+melee", "R3", "RS"},
+      {"+breath", "L3", "LS"}, {"+holdbreath", "L3", "LS"}, {"+sprint", "L3", "LS"}, {"+actionslot 1", "D-PAD UP", "D-PAD UP"},
+      {"+actionslot 2", "D-PAD DOWN", "D-PAD DOWN"}, {"+actionslot 3", "D-PAD LEFT", "D-PAD LEFT"}, {"+actionslot 4", "D-PAD RIGHT", "D-PAD RIGHT"},
+      {"+nightvision", "D-PAD UP", "D-PAD UP"}, {"+scores", "CREATE", "BACK"}};
+  for (const auto& n : names)
+    if (!strncmp(binding, n.start, strlen(n.start))) return ps ? n.ps : n.xbox;
+  return nullptr;
+}
+int hook_key_text(int lc, const char* binding, char* out, int size) {  // calls of 0x14025b980
+  const Pad& pad = g_pads[g_inP2 ? 1 : 0];
+  const char* name = binding && out && size > 0 && (pad.on || g_inP2) ? button_of(binding, pad.slot == 4) : nullptr;
+  if (!name) return reinterpret_cast<int (*)(int, const char*, char*, int)>(va(0x14025b980))(lc, binding, out, size);
+  snprintf(out, size_t(size), "%s", name);
+  return 1;
 }
 bool install_player2() {
   bool ok = true;
@@ -1364,8 +1475,15 @@ bool install_player2() {
   put(0x1400bcb71, 0x14009d8b0, hook_entity_anims);
   put(0x1400bd130, 0x14023db90, hook_listener);
   put(0x1400bcbdc, 0x1400b7a20, hook_shellshock);
-  put(0x1400b2179, 0x1400b2330, hook_predict);
+  for (const uintptr_t s : {0x1400c39e0ull, 0x1400c357bull, 0x1400c4243ull}) put(s, 0x1400a1990, hook_gun_effect);
+  for (const uintptr_t s : {0x1400ac4efull, 0x1400ac551ull, 0x1400ac586ull, 0x1400ac5d6ull, 0x1400accf1ull, 0x1400acd11ull, 0x1400acd31ull,
+                            0x1400ae651ull, 0x1400ae986ull, 0x1400aef30ull})
+    put(s, 0x14025b980, hook_key_text);
   put(0x140006356, 0x140093ac0, hook_draw_hud);
+  put(0x140093f71, 0x140098e30, hook_hud_centre<0x140098e30>);
+  put(0x140093f78, 0x140098280, hook_hud_centre<0x140098280>);
+  put(0x1402551a3, 0x1400cb4f0, hook_messages);
+  put(0x1400a9719, 0x1400ca810, hook_subtitle);
   for (const uintptr_t s : {0x14009356full, 0x1400acc7dull, 0x1400b241eull, 0x1400b2ed0ull, 0x1400bcf88ull, 0x1400bf066ull, 0x1400bf333ull,
                             0x14027fc3cull, 0x14027fd32ull})
     put(s, 0x1400ca200, hook_cmd_last);
@@ -1400,6 +1518,7 @@ BytePatch g_guestPatches[] = {
     {0x14022f400, {0xC3}, 1, {}, false},                    // no frames to the guest
     {0x14022ec30, {0x32, 0xC0, 0xC3}, 3, {}, false},        // the guest is never behind
     {0x14022f990, {0xB0, 0x01, 0xC3}, 3, {}, false},        // no answers to anything from the network
+    {0x1400d5bb0, {0xB0, 0x01, 0xC3}, 3, {}, false},        // the pause menu stops the game, as when playing alone
     {0x14025b9c0, {0xB8, 0x0C, 0, 0, 0, 0xC3}, 6, {}, false},  // afterwards to the Special Ops menu, not to the online lobby
     {0x14025ba40, {0xB8, 0x0C, 0, 0, 0, 0xC3}, 6, {}, false},
 };
@@ -1496,6 +1615,8 @@ void run_line(char* line) {
     } else {
       g_fake[p == 1 ? 0 : 1].on = false;
     }
+  } else if (!strncmp(line, "!hud ", 5)) {
+    if (const float f = float(atof(line + 5)); f >= 0.5f && f <= 2.f) g_hudScale = f;
   } else if (!strncmp(line, "!try ", 5)) {
     g_try = atoi(line + 5);
   } else if (!strcmp(line, "!who")) {
