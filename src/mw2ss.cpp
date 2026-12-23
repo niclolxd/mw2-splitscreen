@@ -2140,11 +2140,35 @@ void hook_dpad(int lc, float* rect, void* rgba, void* material) {  // 0x1400af7f
   r[1] -= g_dpadUp;
   reinterpret_cast<void (*)(int, float*, void*, void*)>(va(0x14008ba40))(lc, r, rgba, material);
 }
-void hook_dpad_slot(int lc, float* rect, float x, float y, uint64_t slot, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
+// As on the consoles: a cross, and what each direction brings around it. The PC game has only a row of pictures, for the number keys.
+void hook_dpad_slot(int lc, float* rect, float x, float y, uint64_t slot, uint64_t rgba, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
+  constexpr float kX = 222, kY = -37, kPic = 23, kArm = 10;  // the middle of the cross, from the middle of the bottom edge
+  const int n = int(slot & 3);  // up, down, left, right
   float r[5];
   memcpy(r, rect, sizeof r);
-  if (g_split) r[1] -= dpad_missing(rect);  // drawn without the cross behind them
-  reinterpret_cast<void (*)(int, float*, float, float, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t)>(va(0x14008b5a0))(lc, r, x, y, slot, a, b, c, d, e);
+  if (g_split && g_pads[g_inP2 ? 1 : 0].on) {
+    r[0] = kX - kPic / 2 + (n == 2 ? -1 : n == 3 ? 1 : 0) * (kArm + 1 + kPic / 2);
+    r[1] = kY - kPic / 2 + (n == 0 ? -1 : n == 1 ? 1 : 0) * (kArm + 1 + kPic / 2);
+    r[2] = r[3] = kPic;
+    reinterpret_cast<uint8_t*>(r)[0x10] = 2, reinterpret_cast<uint8_t*>(r)[0x11] = 3;
+    bool any = false;
+    for (int i = 0; i < 4; i++) any |= at<int>(0x140422870 + i * 4) != 0;
+    if (n == 0 && any) {
+      auto place = reinterpret_cast<uintptr_t (*)(int)>(va(0x1400daf10))(lc);
+      const float* fade = reinterpret_cast<const float*>(rgba);
+      const float alpha = fade ? fade[3] : 1.f, dark[4] = {0, 0, 0, 0.45f * alpha}, grey[4] = {0.72f, 0.74f, 0.76f, 0.8f * alpha};
+      auto bar = [&](float w, float h, const float* color) {
+        float q[4] = {kX - w / 2, kY - h / 2, w, h};
+        reinterpret_cast<void (*)(uintptr_t, float*, float*, float*, float*, int, int)>(va(0x1400da670))(place, q, q + 1, q + 2, q + 3, 2, 3);
+        ui_rect(q[0], q[1], q[2], q[3], color);
+      };
+      bar(kArm * 2 + 2, kArm * 0.7f + 2, dark), bar(kArm * 0.7f + 2, kArm * 2 + 2, dark);
+      bar(kArm * 2, kArm * 0.7f, grey), bar(kArm * 0.7f, kArm * 2, grey);
+    }
+  } else if (g_split) {
+    r[1] -= dpad_missing(rect);  // drawn without the cross behind them
+  }
+  reinterpret_cast<void (*)(int, float*, float, float, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t)>(va(0x14008b5a0))(lc, r, x, y, slot, rgba, b, c, d, e);
 }
 void hook_draw_hud(int lc) {
   static uintptr_t show = 0;  // the menus of the HUD ask for this setting by its name

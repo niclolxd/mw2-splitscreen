@@ -7,7 +7,7 @@
 - The countdown in the lobby could be skipped, and a mission could be broken off right at the start, both by chance.
 - Player 2 has the same gun after reviving as before.
 - Player 2 hears and feels the Predator missile speed up. The camera of the other player no longer shakes with it.
-- The pictures of the d-pad are no longer cut off at the bottom.
+- With a controller the HUD shows a d-pad with what each direction brings, as on the consoles. The row of the PC game was cut off.
 - With a controller, tapping reloads and holding revives or uses something. Next to a downed partner reloading was impossible.
 - The Predator missile flies where player 2 looks. It flew a little beside the crosshair for the whole flight.
 - The game works ahead for its server part while it draws. In player 2's half it then took player 1 for someone far away, ignored the
