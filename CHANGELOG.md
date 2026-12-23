@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+- The d-pad of the HUD is hidden in the AC-130 and at the gun of the helicopter.
+
 ## v0.1.5 (2026-12-23)
 
 - Each player has their own field of view (65 to 90): in player 2's pause menu, and with LT and RT in player 1's.

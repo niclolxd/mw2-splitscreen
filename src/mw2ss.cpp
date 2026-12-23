@@ -2153,6 +2153,7 @@ void hook_dpad_slot(int lc, float* rect, float x, float y, uint64_t slot, uint64
     reinterpret_cast<uint8_t*>(r)[0x10] = 2, reinterpret_cast<uint8_t*>(r)[0x11] = 3;
     bool any = false;
     for (int i = 0; i < 4; i++) any |= at<int>(0x140422870 + i * 4) != 0;
+    if (at<uint32_t>(kPs + 0xc) & 0x3000000) any = false;  // in the AC-130 or behind the helicopter's gun there is nothing to choose
     if (n == 0 && any) {
       auto place = reinterpret_cast<uintptr_t (*)(int)>(va(0x1400daf10))(lc);
       const float* fade = reinterpret_cast<const float*>(rgba);
