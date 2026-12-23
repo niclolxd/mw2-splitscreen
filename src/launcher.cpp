@@ -46,7 +46,8 @@ int wmain(int argc, wchar_t** argv) {
   std::wstring game = here, args;
   for (int i = 1; i < argc; i++) {
     if (!wcscmp(argv[i], L"-game") && i + 1 < argc) game = std::wstring(argv[++i]) + L"\\";
-    else args += std::wstring(L" ") + argv[i];
+    else if (const std::wstring a = argv[i]; a.size() < 9 || _wcsicmp(a.c_str() + a.size() - 9, L"iw4sp.exe")) // Steam's %command% names the game itself
+      args += a.find(L' ') == std::wstring::npos ? L" " + a : L" \"" + a + L"\"";
   }
   const std::wstring exe = game + L"iw4sp.exe", id = game + L"steam_appid.txt";
   // The game deletes this file as it starts. Other programs in the folder (IW4x) keep their number in it: put it back.

@@ -222,10 +222,12 @@ void render_half(Refdef* r) {
 }
 
 
+float g_viewDir[2][3] = {}, g_viewPos[2][3] = {};  // where each half looks, for the shot log
 void hook_scene(Refdef* r) {  // 0x140094257: the end of 0x1400941b0
   auto render = reinterpret_cast<void (*)(Refdef*)>(va(0x1400ca4b0));
   static int said = 0;
   if (said < 3) said++, logf("view: %d %d %d x %d, tan %.3f %.3f, at %.0f %.0f %.0f", r->x, r->y, r->w, r->h, r->tanX, r->tanY, r->pos[0], r->pos[1], r->pos[2]);
+  memcpy(g_viewDir[g_pass & 1], r->axis, 12), memcpy(g_viewPos[g_pass & 1], r->pos, 12);
   if (!g_split) return render(r);
   const Refdef was = *r;
   r->h = was.h / 2;
@@ -236,8 +238,11 @@ void hook_scene(Refdef* r) {  // 0x140094257: the end of 0x1400941b0
 }
 // It also begins the frame of the renderer, which empties all lists: only for the first half, or the first half's things are gone
 // when they are drawn.
+void bigger_batch_buffers(int only);
 void hook_begin_frame() {  // 0x1400bcc6a
-  if (g_pass == 0) reinterpret_cast<void (*)()>(va(0x14000c840))();
+  if (g_pass) return;
+  if (g_split) bigger_batch_buffers((at<uint32_t>(0x144116560) + 1) & 1);  // a new resolution or alt-tab brings the small ones back
+  reinterpret_cast<void (*)()>(va(0x14000c840))();
 }
 
 
@@ -326,17 +331,18 @@ struct HidPad {
   XPad state{};
   bool open = false;
   DWORD lastReport = 0;
+  bool onlyChanges = false;  // short Bluetooth reports may stop while nothing moves
   char name[48] = "";
 } g_hid;
 
-bool hid_parse(const uint8_t* r, DWORD n, bool dualsense, XPad& out) {
+bool hid_parse(const uint8_t* r, DWORD n, bool dualsense, bool shortReport, XPad& out) {
   // Returns false for reports we do not understand. o = offset of the left stick X byte.
   int o;
   if (r[0] == 0x01 && n >= 10) o = 1;                       // USB (both), or Bluetooth simple mode
   else if (dualsense && r[0] == 0x31 && n >= 12) o = 2;     // DualSense Bluetooth full report
   else if (!dualsense && r[0] == 0x11 && n >= 12) o = 3;    // DualShock 4 Bluetooth full report
   else return false;
-  const bool btSimple = r[0] == 0x01 && n < 30;              // short report: triggers come after the buttons
+  const bool btSimple = shortReport;                         // triggers come after the buttons
   const uint8_t lx = r[o], ly = r[o + 1], rx = r[o + 2], ry = r[o + 3];
   uint8_t lt, rt, b0, b1;
   if (dualsense && !btSimple) {
@@ -374,6 +380,7 @@ DWORD WINAPI hid_thread(void*) {
     // Find a PlayStation pad.
     HANDLE h = INVALID_HANDLE_VALUE;
     bool dualsense = false;
+    DWORD len = 64;  // of a report: 64 over USB, more over Bluetooth, also for the short ones (the rest is padding)
     GUID guid;
     HidD_GetHidGuid(&guid);
     HDEVINFO set = SetupDiGetClassDevsW(&guid, nullptr, nullptr, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
@@ -398,6 +405,7 @@ DWORD WINAPI hid_thread(void*) {
           if (ok) {
             h = d;
             dualsense = a.ProductID == 0x0ce6 || a.ProductID == 0x0df2;
+            len = caps.InputReportByteLength;
             snprintf(g_hid.name, sizeof g_hid.name, "%s", dualsense ? "DualSense" : "DualShock 4");
           } else {
             CloseHandle(d);
@@ -411,15 +419,18 @@ DWORD WINAPI hid_thread(void*) {
       Sleep(2000);
       continue;
     }
-    logf("playstation pad found (%s)", g_hid.name);
-    uint8_t buf[128];
+    logf("playstation pad found (%s, reports of %lu bytes)", g_hid.name, len);
+    uint8_t buf[1024];
+    if (len < 10 || len > sizeof buf) len = sizeof buf;
     DWORD n = 0;
-    while (ReadFile(h, buf, sizeof buf, &n, nullptr)) {
+    while (ReadFile(h, buf, len, &n, nullptr)) {
       XPad p;
-      if (!hid_parse(buf, n, dualsense, p)) continue;
+      const bool shortReport = buf[0] == 0x01 && len != 64;
+      if (!hid_parse(buf, n, dualsense, shortReport, p)) continue;
       EnterCriticalSection(&g_hid.lock);
       g_hid.state = p;
       g_hid.open = true;
+      g_hid.onlyChanges = shortReport;
       g_hid.lastReport = GetTickCount();
       LeaveCriticalSection(&g_hid.lock);
     }
@@ -435,7 +446,7 @@ DWORD WINAPI hid_thread(void*) {
 
 bool hid_get(XPad& out) {
   EnterCriticalSection(&g_hid.lock);
-  const bool ok = g_hid.open && GetTickCount() - g_hid.lastReport < 1000;
+  const bool ok = g_hid.open && (g_hid.onlyChanges || GetTickCount() - g_hid.lastReport < 1000);
   if (ok) out = g_hid.state;
   LeaveCriticalSection(&g_hid.lock);
   return ok;
@@ -817,6 +828,7 @@ struct P2Input {
   float pitch, yaw;  // as in the command: without the playerState's delta angles
   int8_t forward, right, remotePitch, remoteYaw;
   int time = 0;  // of the picture, as in player 1's command of the same picture
+  int weapon = 0;  // chosen when the picture was made: the server part must not switch at another moment than the picture
 };
 struct P2 {
   CRITICAL_SECTION lock;
@@ -853,8 +865,9 @@ UserCmd p2_command(uintptr_t ps, const P2Input& k, int time) {
   c.buttons = int(k.buttons);
   c.angles[0] = int(floorf(k.pitch * 182.04445f + 0.5f)) & 0xffff;
   c.angles[1] = int(floorf(k.yaw * 182.04445f + 0.5f)) & 0xffff;
-  c.weapon = uint16_t(g_p2.sel);
-  c.weaponPrimary = weapon_type(g_p2.sel) == 3 ? uint16_t(p2_gun_over(ps, g_p2.sel)) : 0;
+  const int weapon = k.weapon ? k.weapon : g_p2.sel;
+  c.weapon = uint16_t(weapon);
+  c.weaponPrimary = weapon_type(weapon) == 3 ? uint16_t(p2_gun_over(ps, weapon)) : 0;
   c.offhand = uint16_t(mem<int>(ps, 0x2a8));
   c.forward = k.forward;
   c.right = k.right;
@@ -867,6 +880,7 @@ UserCmd p2_command(uintptr_t ps, const P2Input& k, int time) {
 }
 // One command per picture, with the time player 1's of the same picture gets: the server part runs it later, and until then the
 // game moves player 2 ahead in their own half as it does player 1 (0x1400b2330).
+void p2_weapon(uintptr_t ps, uint32_t& buttons);
 void p2_queue(uintptr_t ps, P2Input i) {
   i.time = at<int>(0x1419ada80);
   while (g_p2.n && g_p2.q[g_p2.n - 1].time >= i.time) g_p2.n--;  // the same millisecond, or the clock began anew
@@ -954,6 +968,8 @@ void p2_frame() {  // once per picture
     i.remotePitch = axis8((pad.invert ? 1.f : -1.f) * ry);
     i.remoteYaw = axis8(-rx);
   }
+  p2_weapon(ps, i.buttons);
+  i.weapon = g_p2.sel;
   p2_queue(ps, i);
   LeaveCriticalSection(&g_p2.lock);
 }
@@ -987,7 +1003,7 @@ void p2_cycle(uintptr_t ps, bool withAmmo) {  // 0x1400c6a10 for player 1
     if (w && w != cur && weapon_type(w) == want && (!withAmmo || p2_ammo(ps, w))) return p2_take(w);
   }
 }
-void p2_weapon(uintptr_t ps, uint32_t& buttons) {  // once per server frame
+void p2_weapon(uintptr_t ps, uint32_t& buttons) {  // once per picture
   const DWORD t = GetTickCount();
   const int cur = mem<int>(ps, 0x2b4), state = mem<int>(ps, 0x1f8);
   if (weapon_type(cur) == 0) g_p2.back = cur;
@@ -1057,11 +1073,8 @@ void hook_pull_input() {  // 0x140173f0e and 0x1401745b6: the server part takes 
     }
     g_p2.nKeys = 0;
     if (!g_p2.angles) g_p2.last = P2Input{0, mem<int>(ps, 0xacb0) * (360.f / 65536.f), mem<int>(ps, 0xacb4) * (360.f / 65536.f), 0, 0, 0, 0, 0};
-    uint32_t extra = 0;
-    p2_weapon(ps, extra);
     int done = last;
     auto run = [&](P2Input k, int time) {
-      k.buttons |= extra;
       UserCmd c = p2_command(ps, k, time);
       reinterpret_cast<void (*)(int, UserCmd*)>(va(0x14022d000))(1, &c);
       p2_events(ps);
@@ -1082,8 +1095,111 @@ void hook_pull_input() {  // 0x140173f0e and 0x1401745b6: the server part takes 
   LeaveCriticalSection(&g_p2.lock);
 }
 
+// ---- finding out what shots do ("!shots 1", "!aim PLAYER MS") ----
+uintptr_t server_ps(int player);
+int g_shots = 0;  // lines left
+struct NearAi { int ent = -1; float off = 1e9f, at[3] = {}; };
+NearAi near_ai(const float* from, const float* dir) {  // the soldier nearest to a line (dir) or to a place (no dir)
+  NearAi best;
+  for (int i = 2; i < 0x7fe; i++) {
+    const uintptr_t e = va(kGentities) + uintptr_t(i) * 0x2a0;
+    if (!mem<uint8_t>(e, 0xb0) || !mem<uintptr_t>(e, 0x110) || mem<int>(e, 0x164) <= 0) continue;
+    const float* o = &mem<float>(e, 0xe8);
+    float d[3] = {o[0] - from[0], o[1] - from[1], o[2] + 40 - from[2]}, off;
+    const float len = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (dir) {
+      const float along = d[0] * dir[0] + d[1] * dir[1] + d[2] * dir[2];
+      if (along < 0) continue;
+      off = sqrtf(fmaxf(0, len * len - along * along));
+    } else {
+      off = len;
+    }
+    if (off < best.off) best.ent = i, best.off = off, best.at[0] = o[0], best.at[1] = o[1], best.at[2] = o[2] + 40;
+  }
+  return best;
+}
+// The soldier nearest to an eye whom a bullet would reach. "said": tell about all of them.
+NearAi ai_in_sight(int player, const float* eye, bool said) {
+  NearAi best;
+  int all = 0, clear = 0, hits = 0;
+  for (int i = 2; i < 0x7fe; i++) {
+    const uintptr_t e = va(kGentities) + uintptr_t(i) * 0x2a0;
+    if (!mem<uint8_t>(e, 0xb0) || !mem<uintptr_t>(e, 0x110) || mem<int>(e, 0x164) <= 0) continue;
+    const float* o = &mem<float>(e, 0xe8);
+    float end[3] = {o[0], o[1], o[2] + 40}, past[3];
+    const float len = sqrtf((end[0] - eye[0]) * (end[0] - eye[0]) + (end[1] - eye[1]) * (end[1] - eye[1]) + (end[2] - eye[2]) * (end[2] - eye[2]));
+    for (int k = 0; k < 3; k++) past[k] = eye[k] + (end[k] - eye[k]) * (len + 300) / len;
+    alignas(16) uint8_t tr[0x80] = {};
+    reinterpret_cast<void (*)(void*, const float*, const float*, int, int, uintptr_t)>(va(0x1401719b0))(tr, eye, past, player - 1, 0x280e831, va(0x1403c0880));
+    const int hit = reinterpret_cast<uint16_t (*)(void*)>(va(0x1401f81b0))(tr);
+    const float stop = *reinterpret_cast<float*>(tr) * (len + 300);
+    all++, hits += hit == i, clear += stop > len - 60;
+    if (said && stop > len - 60) logf("  soldier %d at %.0f: bullet stops after %.0f at entity %d, health %d, team %d, flags %x", i, len, stop, hit, mem<int>(e, 0x164), mem<uintptr_t>(e, 0x118) ? mem<int>(mem<uintptr_t>(e, 0x118), 8) : -1, mem<uint32_t>(e, 0x150));
+    if (stop > len - 60 && len < best.off) best.ent = i, best.off = len, memcpy(best.at, end, sizeof end);
+  }
+  if (said) logf("player %d: %d soldiers, way clear to %d, bullet hits %d", player, all, clear, hits);
+  return best;
+}
+uint64_t hook_bullet_trace(uintptr_t bp, uintptr_t def, uintptr_t who, uintptr_t br, float depth) {
+  const uint64_t r = reinterpret_cast<uint64_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, float)>(va(0x14015ac60))(bp, def, who, br, depth);
+  const int n = int((who - va(kGentities)) / 0x2a0);
+  if (g_shots > 0 && n < 2) {
+    g_shots--;
+    const float *s = &mem<float>(bp, 0x1c), *e = &mem<float>(bp, 0x28);
+    float dir[3] = {e[0] - s[0], e[1] - s[1], e[2] - s[2]};
+    const float len = sqrtf(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+    for (float& v : dir) v /= len > 0 ? len : 1;
+    const NearAi a = near_ai(s, dir);
+    const uintptr_t hit = mem<uintptr_t>(br, 0x30);
+    logf("shot of player %d: from %.0f %.0f %.0f dir %.3f %.3f %.3f, stops after %.0f, hit entity %d (health %d, takes damage %d); nearest soldier %d is %.1f off, at %.0f %.0f %.0f", n + 1, s[0], s[1],
+         s[2], dir[0], dir[1], dir[2], mem<float>(br, 0) * len, hit ? int((hit - va(kGentities)) / 0x2a0) : -1, hit ? mem<int>(hit, 0x164) : 0, hit ? mem<uint8_t>(hit, 0x139) : 0, a.ent, a.off, a.at[0], a.at[1], a.at[2]);
+  }
+  if (g_shots > 0 && n < 2) {  // the same soldier in the picture
+    const float* eye = &mem<float>(bp, 0x1c);
+    const float* end = &mem<float>(bp, 0x28);
+    float dir[3] = {end[0] - eye[0], end[1] - eye[1], end[2] - eye[2]};
+    const float len = sqrtf(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+    for (float& v : dir) v /= len > 0 ? len : 1;
+    const NearAi a = near_ai(eye, dir);
+    if (a.ent > 0) {
+      const uintptr_t cent = 0x140441070 + uintptr_t(a.ent) * 0x1a8, ps = server_ps(n);
+      logf("  in the picture soldier %d is at %.0f %.0f %.0f (valid %d); shot angles %.2f %.2f, server view %.2f %.2f, picture 1 %.2f %.2f, picture 2 %.2f %.2f, level time %d, command %d, client %d", a.ent, at<float>(cent + 0x18), at<float>(cent + 0x1c),
+           at<float>(cent + 0x20), at<uint8_t>(cent + 0x18c) & 1, -asinf(dir[2]) * 57.29578f, atan2f(dir[1], dir[0]) * 57.29578f, mem<float>(ps, 0x108), mem<float>(ps, 0x10c), at<float>(0x140422548), at<float>(0x14042254c), g_p2View[0], g_p2View[1],
+           at<int>(0x140d96ec8), mem<int>(ps, 0), at<int>(0x140422434));
+      const float* v = g_viewDir[n];
+      const float vp = -asinf(v[2]) * 57.29578f, vy = atan2f(v[1], v[0]) * 57.29578f, sp = -asinf(dir[2]) * 57.29578f, sy = atan2f(dir[1], dir[0]) * 57.29578f;
+      logf("AIM player %d: picture looks at %.2f %.2f, shot goes %.2f %.2f: off by %.2f %.2f; eye differs by %.1f %.1f %.1f; aimed %.2f, weapon %d state %d; in the command: gun %.2f %.2f offset %.1f %.1f %.1f", n + 1, vp, vy, sp, sy, norm180(sp - vp), norm180(sy - vy), eye[0] - g_viewPos[n][0],
+           eye[1] - g_viewPos[n][1], eye[2] - g_viewPos[n][2], mem<float>(ps, 0x2c0), mem<int>(ps, 0x2b4), mem<int>(ps, 0x1f8), mem<float>(ps, 0xad68), mem<float>(ps, 0xad6c), mem<float>(ps, 0xad70), mem<float>(ps, 0xad74), mem<float>(ps, 0xad78));
+    }
+  }
+  return r;
+}
+void hook_damage(uintptr_t target, uintptr_t inflictor, uintptr_t attacker, uintptr_t dir, uintptr_t point, int damage, int flags, int mod, uint32_t weapon, uint32_t loc, uint32_t a, uint32_t b) {
+  const int was = mem<int>(target, 0x164);
+  reinterpret_cast<void (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, int, int, int, uint32_t, uint32_t, uint32_t, uint32_t)>(va(0x140167d30))(target, inflictor, attacker, dir, point, damage, flags, mod, weapon, loc, a, b);
+  if (g_shots > 0) logf("  damage %d to entity %d: health %d -> %d", damage, int((target - va(kGentities)) / 0x2a0), was, mem<int>(target, 0x164));
+}
+int g_aimPlayer = 0;
+DWORD g_aimUntil = 0;
+void test_aim() {  // looks at the nearest soldier
+  if (!g_aimPlayer || int(GetTickCount() - g_aimUntil) > 0 || at<int>(0x140533cb8) != 6) return;
+  const uintptr_t ps = g_aimPlayer == 2 ? p2_ps() : at<uintptr_t>(0x140d96e70);
+  if (!ps) return;
+  float eye[3] = {mem<float>(ps, 0x1c), mem<float>(ps, 0x20), mem<float>(ps, 0x24) + mem<float>(ps, 0x118)};
+  static DWORD told = 0;
+  const bool say = GetTickCount() - told > 1000;
+  if (say) told = GetTickCount();
+  const NearAi a = ai_in_sight(g_aimPlayer, eye, say);
+  if (a.ent < 0) return;
+  const float x = a.at[0] - eye[0], y = a.at[1] - eye[1], z = a.at[2] - eye[2];
+  const float pitch = -atan2f(z, sqrtf(x * x + y * y)) * 57.29578f, yaw = atan2f(y, x) * 57.29578f;
+  if (g_aimPlayer == 2) g_p2.pitch = norm180(pitch - mem<float>(ps, 0x60)), g_p2.yaw = norm180(yaw - mem<float>(ps, 0x64));
+  else at<float>(0x140533d14) = norm180(pitch - at<float>(0x140535d98)), at<float>(0x140533d18) = norm180(yaw - at<float>(0x140535d9c));
+}
+
 void input_frame() {  // in hook_frame, before the picture is made
   pads_poll();
+  test_aim();
   p1_buttons();
   p2_frame();
 }
@@ -1093,6 +1209,8 @@ bool install_input() {
   bool ok = true;
   auto h = [&](uintptr_t site, uintptr_t was, auto* f) { ok = patch_call(site, was, reinterpret_cast<void*>(f)) && ok; };
   h(0x1400d0583, 0x1400cfcf0, hook_p1_mouse);
+  for (const uintptr_t s : {0x140159630ull, 0x14015982eull, 0x140159999ull, 0x140159ae4ull}) h(s, 0x14015ac60, hook_bullet_trace);
+  h(0x14015a729, 0x140167d30, hook_damage);
   h(0x1400d053c, 0x1400cff70, hook_p1_remote);
   h(0x1400bd2c5, 0x14006a570, hook_aim_targets);
   h(0x140173f0e, 0x14015ce10, hook_pull_input);
@@ -1316,6 +1434,8 @@ void hook_active_frame(int lc, int a, int b) {  // 0x1400d58fa
   for (const Region& r : kKeep) memcpy(reinterpret_cast<void*>(va(r.at)), k, r.size), k += r.size;
   g_inP2 = false;
   g_pass = 0;
+  // Skeletons are kept relative to the eye they were made for: the next one to ask (aim assist) makes them anew.
+  reinterpret_cast<void (*)()>(va(0x1400d4a10))();
 }
 
 // Steps inside 0x1400bca00 that must happen once per frame: skipped in player 2's half.
@@ -1468,7 +1588,6 @@ bool install_player2() {
   put(0x1400bcae5, 0x14011f3d0, hook_once<0x14011f3d0>);  // time of the effects
   put(0x1400bccd8, 0x1400f6fc0, hook_once<0x1400f6fc0>);  // loose objects
   put(0x1400bccf0, 0x1401e80c0, hook_once<0x1401e80c0>);  // physics
-  put(0x1400bca4c, 0x1400d4a10, hook_once<0x1400d4a10>);  // bones: the first half's are used again
   put(0x1400bcd4e, 0x1402381a0, hook_reverb_off);  // room sound
   put(0x1400bcd85, 0x14023d140, hook_reverb);
   put(0x1400bcb24, 0x14009d8b0, hook_entity_anims);
@@ -1526,10 +1645,11 @@ struct NetAdr { int type; uint8_t ip[4]; uint16_t port; uint8_t pad[10]; };
 static_assert(sizeof(NetAdr) == 0x14);
 
 // Both views share the buffers of batched indices. Two halves fill them, and what the game does then is broken on PC: larger ones.
-void bigger_batch_buffers() {  // at the menus, where nothing is drawn from them
+void bigger_batch_buffers(int only) {  // at the menus, where nothing is drawn from them; or the one of the next picture
   constexpr int kMost = 0x400000;
   void* device = at<void*>(0x14410fd20);
   for (int i = 0; i < 2 && device; i++) {
+    if (only >= 0 && i != only) continue;
     auto& b = at<BatchBuffer>(0x144116528 + uintptr_t(i) * sizeof(BatchBuffer));
     if (!b.ib || b.data || b.capacity >= kMost) continue;
     void** ib = nullptr;
@@ -1563,7 +1683,7 @@ bool local_start(const char* map, int skill, bool roleP2) {
   setString("coop_start", roleP2 ? "so_char_client" : "so_char_host");
   for (const uintptr_t d : {0x1419c5ee0ull, 0x1419c5f00ull, 0x1419c5f08ull})
     if (void* v = at<void*>(d)) setInt(v, skill);
-  bigger_batch_buffers();
+  bigger_batch_buffers(-1);
   for (BytePatch& b : g_guestPatches) set_patch(b, true);
   g_local = g_p2Wanted = true;
   g_views = 2;
@@ -1617,6 +1737,15 @@ void run_line(char* line) {
     }
   } else if (!strncmp(line, "!hud ", 5)) {
     if (const float f = float(atof(line + 5)); f >= 0.5f && f <= 2.f) g_hudScale = f;
+  } else if (!strncmp(line, "!only ", 6)) {  // "!only 2": a single controller is player 2's, "!only 1": player 1's
+    g_p1Keyboard = atoi(line + 6) == 2;
+    g_pads[0].slot = g_pads[1].slot = -1;
+  } else if (!strncmp(line, "!shots ", 7)) {
+    g_shots = atoi(line + 7);
+  } else if (!strncmp(line, "!aim ", 5)) {  // !aim PLAYER MS
+    int p = 0, ms = 0;
+    sscanf(line + 5, "%d %d", &p, &ms);
+    g_aimPlayer = p, g_aimUntil = GetTickCount() + ms;
   } else if (!strncmp(line, "!try ", 5)) {
     g_try = atoi(line + 5);
   } else if (!strcmp(line, "!who")) {
