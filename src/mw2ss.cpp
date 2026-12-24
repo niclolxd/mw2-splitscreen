@@ -3223,7 +3223,7 @@ void hook_old_picture(int lc, int ms) {  // calls of 0x1400b75b0
   reinterpret_cast<void (*)(int, int)>(va(0x1400b75b0))(lc, g_split ? 0 : ms);
 }
 void hook_flash(int lc) {  // 0x1400bd427
-  if (!g_inP2) return reinterpret_cast<void (*)(int)>(va(0x1400b7670))(lc);
+  if (!g_inP2 && !(g_place & 1)) return reinterpret_cast<void (*)(int)>(va(0x1400b7670))(lc);  // its frozen picture is right in the top left corner only
   const int start = at<int>(0x14043b5b0), length = at<int>(0x14043b5b4), left = start + length - at<int>(0x140422434);
   const uintptr_t kind = at<uintptr_t>(0x14043b5a8);
   if (!start || length < 1 || left < 1 || !kind) return;
