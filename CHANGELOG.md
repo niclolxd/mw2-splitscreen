@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Side by side: in the lobby you choose where player 1's half is: top (as before), bottom, left or right. The choice is remembered.
+- The picture is clear while the field of view is changed; it was dark and blurred.
 
 ## v0.1.7 (2026-12-23)
 

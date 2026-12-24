@@ -1518,9 +1518,11 @@ float ui_width(const char* s, float scale);
 void p2_menu_frame();
 void p2_menu_draw();
 void repair_strings();
+bool fov_preview();
 void input_frame() {  // in hook_frame, before the picture is made
   pads_poll();
   settings_input();
+  if (fov_preview()) at<float>(0x141a3ab00 + 0x34) = at<float>(0x14051e330 + 0x34) = 0;  // the blur behind open menus (kUiMenus, kHudMenus)
 #ifdef MW2SS_TEST
   note_drawn();
   tell_remote();
@@ -1994,8 +1996,13 @@ int paint_hud_menus(bool open) {  // only the open menus, or all but them; retur
   stack = stackWas;
   return n - k;
 }
+bool fov_preview();
 void hook_hud_menus(uintptr_t dc) {  // 0x140094026
   if (!g_split) return reinterpret_cast<void (*)(uintptr_t)>(va(0x140258df0))(dc);
+  if (fov_preview()) {  // the dark layers and the blur behind an open menu are of the HUD
+    at<float>(kHudMenus + 0x34) = 0;
+    return;
+  }
   const float blur = at<float>(kHudMenus + 0x34);  // what the open menus blur; both halves read it
   if (paint_hud_menus(false)) at<float>(kHudMenus + 0x34) = blur;
 }
@@ -4094,6 +4101,8 @@ void run_line(char* line) {
     } else {
       g_fake[p == 1 ? 0 : 1].on = false;
     }
+  } else if (!strncmp(line, "!say ", 5)) {  // as if somebody in the mission said it
+    hook_subtitle(0, line + 5, 8000, 320);
   } else if (!strncmp(line, "!place ", 7)) {  // 0 to 3: where player 1's half is
     g_place = atoi(line + 7) & 3;
   } else if (!strncmp(line, "!hud ", 5)) {
