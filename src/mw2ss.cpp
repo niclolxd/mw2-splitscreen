@@ -2006,8 +2006,10 @@ void hook_menu(int lc) {  // 0x1400d590f: would go into the list of the lower ha
 void ui_rect(float x, float y, float w, float h, const float* rgba);
 bool fov_preview();
 void fov_bar_draw();
+void draw_said();
 void hook_after_halves() {  // 0x1400d5934: from here on things are drawn over the whole screen
   reinterpret_cast<void (*)()>(va(0x14000e900))();
+  draw_said();
   if (g_split && at<int>(0x140533cb8) == 6) {
     const float line[4] = {0, 0, 0, 1};
     const float w = float(at<int>(0x140548bfc)), h = float(at<int>(0x140548c00));
@@ -2557,16 +2559,35 @@ template <uintptr_t Fn> void hook_hud_centre(int lc) {
 }
 // Message windows: 0 notices, 1 bold ones, 2 what people say. That is the same for both: once, at the bottom of the screen.
 constexpr float kSubtitles = 0.76f;  // of the size in the normal game
+struct Said {
+  bool due;
+  int lc, x, y, alignX, alignY;
+  void* font;
+  float scale, colour[4];
+  int style, align, mode;
+} g_said = {};
 void hook_messages(int lc, int window, int x, int y, int alignX, int alignY, void* font, float scale, const float* colour, int style, int align, int mode) {  // 0x1402551a3
   if (g_split && window == 2) {
-    if (!side_by_side() && g_pass == (g_place & 1)) return;  // side by side in both: the line is too long for the middle
-    scale *= kSubtitles * (side_by_side() ? 1.f : 2.f) / hud_scale();
+    if (side_by_side()) {  // once, across both halves: hook_after_halves draws it
+      g_said = {true, lc, x, y, alignX, alignY, font, scale * kSubtitles, {colour[0], colour[1], colour[2], colour[3]}, style, align, mode};
+      return;
+    }
+    if (g_pass == (g_place & 1)) return;
+    scale *= kSubtitles * 2.f / hud_scale();
   }
   reinterpret_cast<void (*)(int, int, int, int, int, int, void*, float, const float*, int, int, int)>(va(0x1400cb4f0))(
       lc, window, x, y, alignX, alignY, font, scale, colour, style, align, mode);
 }
+void draw_said() {  // side by side: what people say, in the middle of the screen and above the ammo
+  if (!g_said.due) return;
+  g_said.due = false;
+  if (!g_split || at<int>(0x140533cb8) != 6) return;
+  reinterpret_cast<void (*)()>(va(0x1400db060))();  // the layout of the whole screen
+  reinterpret_cast<void (*)(int, int, int, int, int, int, void*, float, const float*, int, int, int)>(va(0x1400cb4f0))(
+      g_said.lc, 2, g_said.x, g_said.y - 34, g_said.alignX, g_said.alignY, g_said.font, g_said.scale, g_said.colour, g_said.style, g_said.align, g_said.mode);
+}
 void hook_subtitle(int lc, const char* text, int ms, int width) {  // 0x1400a9719: smaller letters, longer lines
-  reinterpret_cast<void (*)(int, const char*, int, int)>(va(0x1400ca810))(lc, text, ms, g_split && width == 320 ? (side_by_side() ? 370 : 443) : width);
+  reinterpret_cast<void (*)(int, const char*, int, int)>(va(0x1400ca810))(lc, text, ms, g_split && width == 320 ? 443 : width);
 }
 
 void hook_bodies(int lc) {  // 0x1400bcc9c
