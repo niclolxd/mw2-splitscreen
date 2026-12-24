@@ -9,7 +9,9 @@ INSTALL
    Steam: right-click the game > Manage > Browse local files.
 2. Start the game with mw2ss.exe instead of the normal launcher.
    - Windows: the desktop shortcut, or double-click mw2ss.exe (Steam must be running).
-   - Steam Machine / Steam Deck / Linux (Proton): set the launch option to
+   - Steam Machine / Steam Deck / Linux: get mw2-splitscreen-linux-installer.sh from the releases on GitHub, right-click it in
+     Desktop Mode, make it executable under Properties > Permissions, and run it (or: bash mw2-splitscreen-linux-installer.sh).
+     It finds the game, installs the mod and shows the launch option to set in Steam:
        bash -c 'exec "${@/iw4sp.exe/mw2ss.exe}"' -- %command%
      and in Steam Input use a gamepad layout for each controller. (Not tried yet.)
    Starting iw4sp.exe directly runs the game without the mod. Other mods in the folder are left alone.

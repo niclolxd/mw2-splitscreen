@@ -3,7 +3,18 @@
 ## Unreleased
 
 - Side by side: in the lobby you choose where player 1's half is: top (as before), bottom, left or right. The choice is remembered.
+- Controllers rumble: shots, wounds, going down, explosions nearby. On or off for each player in the pause menu. (PlayStation controllers
+  read without Steam only by cable.)
+- The end screen shows kills, headshots, accuracy, revives and times down of both players.
+- The two controllers can trade places in the lobby (Y).
+- The size of the HUD can be set in the pause menu.
+
+## v0.1.8 (2026-12-24)
+
+- Fixed: explosions close to both players could crash the game. Flying debris was still being worked out for player 1 while the picture
+  of player 2 already changed it.
 - The picture is clear while the field of view is changed; it was dark and blurred.
+- An installer for Linux (SteamOS, Steam Deck, Steam Machine).
 
 ## v0.1.7 (2026-12-23)
 

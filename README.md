@@ -13,7 +13,7 @@ A separate project from [mw3-splitscreen](https://github.com/niclolxd/mw3-splits
 ## Install
 
 Download `mw2-splitscreen-setup` from the newest [release](https://github.com/niclolxd/mw2-splitscreen/releases) and run it: it finds the game through Steam, installs the mod and makes a shortcut. Windows may warn that it does
-not know the program (it is not signed). There is also a zip to copy by hand. SteamOS, controls and settings:
+not know the program (it is not signed). There is also a zip to copy by hand. On Linux (SteamOS, Steam Deck, Steam Machine) use `mw2-splitscreen-linux-installer.sh`. SteamOS, controls and settings:
 [packaging/README.txt](packaging/README.txt).
 
 ## How it works
