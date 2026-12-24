@@ -1,5 +1,12 @@
 # Changes
 
+## v0.1.8 (2026-12-24)
+
+- Fixed: explosions close to both players could crash the game. Flying debris was still being worked out for player 1 while the picture
+  of player 2 already changed it.
+- The picture is clear while the field of view is changed; it was dark and blurred.
+- An installer for Linux (SteamOS, Steam Deck, Steam Machine).
+
 ## v0.1.7 (2026-12-23)
 
 - Big Brother: with player 2 at the gun of the helicopter, their view turns with it, as player 1's always did.

@@ -1504,9 +1504,11 @@ float ui_width(const char* s, float scale);
 void p2_menu_frame();
 void p2_menu_draw();
 void repair_strings();
+bool fov_preview();
 void input_frame() {  // in hook_frame, before the picture is made
   pads_poll();
   settings_input();
+  if (fov_preview()) at<float>(0x141a3ab00 + 0x34) = at<float>(0x14051e330 + 0x34) = 0;  // the blur behind open menus (kUiMenus, kHudMenus)
 #ifdef MW2SS_TEST
   note_drawn();
   tell_remote();
@@ -1980,8 +1982,13 @@ int paint_hud_menus(bool open) {  // only the open menus, or all but them; retur
   stack = stackWas;
   return n - k;
 }
+bool fov_preview();
 void hook_hud_menus(uintptr_t dc) {  // 0x140094026
   if (!g_split) return reinterpret_cast<void (*)(uintptr_t)>(va(0x140258df0))(dc);
+  if (fov_preview()) {  // the dark layers and the blur behind an open menu are of the HUD
+    at<float>(kHudMenus + 0x34) = 0;
+    return;
+  }
   const float blur = at<float>(kHudMenus + 0x34);  // what the open menus blur; both halves read it
   if (paint_hud_menus(false)) at<float>(kHudMenus + 0x34) = blur;
 }
@@ -2299,8 +2306,9 @@ void hook_active_frame(int lc, int a, int b) {  // 0x1400d58fa
   // went on with player 2's list: their scope, damage and hints showed in both halves.
   reinterpret_cast<void (*)()>(va(0x14000c800))();
 
-  // Helpers still work on the first half (skins, effects) with pointers into the client game: let them finish.
-  reinterpret_cast<void (*)(uintptr_t)>(va(0x1400301e0))(va(0x140030930));
+  // Helpers still work on the first half (skins, effects) with pointers into the client game: let them finish. All of them: the test the
+  // game mostly uses (0x140030930) leaves out the physics of the effects, and debris was moved while the second half changed it.
+  reinterpret_cast<void (*)(uintptr_t)>(va(0x1400301e0))(va(0x140030960));
   // All models of the first half are still listed, player 2's own body among them. The second half lists everything again.
   if (!(g_try & 16)) reinterpret_cast<void (*)()>(va(0x140007b60))();
   uint8_t* k = g_keepWas;
