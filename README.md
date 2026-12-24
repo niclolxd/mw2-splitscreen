@@ -28,6 +28,10 @@ not know the program (it is not signed). There is also a zip to copy by hand. St
 This repository holds only original code and notes. It contains no game files: you need your own copy of Modern Warfare 2 on
 Steam.
 
+## Bug reports
+
+Please use the form under [Issues](https://github.com/niclolxd/mw2-splitscreen/issues/new/choose) and add the file `mw2ss.log` from the game folder.
+
 ## Contributions
 
 This is a personal project and does not accept outside contributions (pull requests are not reviewed or merged).
