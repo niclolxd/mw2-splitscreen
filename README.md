@@ -5,7 +5,7 @@ Local 2-player split-screen Special Ops with controllers for the PC version of C
 
 **Status: early test version.** See [CHANGELOG.md](CHANGELOG.md).
 - SPLIT SCREEN in the game's own Special Ops menu, with a lobby for both players
-- player 1 on the top half, player 2 on the bottom half, each with their own controller, gun and HUD
+- two halves, one above the other or side by side, each player with their own controller (with rumble), gun and HUD
 - played offline; nothing is sent to other players
 
 A separate project from [mw3-splitscreen](https://github.com/niclolxd/mw3-splitscreen), with the same aim.

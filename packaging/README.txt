@@ -22,6 +22,7 @@ PLAY
 2. In the main menu open Special Ops and choose SPLIT SCREEN, under SOLO PLAY.
 3. Choose a group and a mission. Both players are shown beside the list, with the difficulty and, for two missions, who
    is the gunner in the air.
+   "Player 1's half" is where player 1 plays: top, bottom, left or right. Y (Triangle) swaps the two controllers.
 4. Both players press ready. After a short countdown the mission starts: player 1 on the top half, player 2 on the
    bottom half.
 
@@ -35,8 +36,8 @@ CONTROLS (both players)
   D-pad       equipment         START        pause (for both players)
 
 SETTINGS
-mw2ss.cfg in the game folder (made the first time): sensitivity, inverted look, aim assist and field of view for each player, and the size
-of the texts on screen. All but the last are in the pause menu, too (START). Open the file with a text editor while the game is closed.
+mw2ss.cfg in the game folder (made the first time): sensitivity, inverted look, aim assist, field of view and rumble for each player, the size of
+the HUD and the place of the halves. All of it can also be set in the pause menu (START) or the lobby. Open the file with a text editor while the game is closed.
 
 FILES
   mw2ss.exe    launcher: starts the game and loads the mod
