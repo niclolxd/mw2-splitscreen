@@ -1,5 +1,23 @@
 # Changes
 
+## v0.1.7 (2026-12-23)
+
+- Big Brother: with player 2 at the gun of the helicopter, their view turns with it, as player 1's always did.
+- While the field of view is changed, the pause menu goes away for a moment and both halves show what it looks like.
+- The end screen shows player 2's own numbers in the missions that have them (races, The Pit, Body Count and others). The button beside
+  "Play again", which did nothing, is gone.
+- Player 2: no more extra click at the launch of a Predator missile, bullets whizz past their head, too, and hits on their riot shield
+  shake and sound. The "take cover" text shows for them as well.
+- Two controllers could be taken for one when both players pressed the same buttons at times; player 2's was then dead. Controllers that
+  go off, even both at once, come back to the same player. Two PlayStation controllers are possible (tried with made-up ones only).
+- The hints on the snowmobiles name the stick of the controller.
+- Campaign with a controller: the ice climb and the crawl at the end wait for the mouse buttons; LT and RT do that now. (Not tried yet.)
+- Menus: films and "click to continue" also go on with A, rows of the key settings no longer lose their keys, and the mission list stays
+  usable when player 1's controller goes off.
+- A changed resolution during a split-screen mission no longer ends it: apply it in the main menu.
+- 4K: long texts and the button pictures have enough room. The letters at the right edge of the AC-130 picture end cleanly.
+- The setup and the launcher are safer: complete files only, a message when the game is already running.
+
 ## v0.1.6 (2026-12-23)
 
 - Where the game says "Press" (a door to breach) a tap is enough again; "hold" and reviving still need holding.
