@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+- Side by side: in the lobby you choose where player 1's half is: top (as before), bottom, left or right. The choice is remembered.
+
 ## v0.1.7 (2026-12-23)
 
 - Big Brother: with player 2 at the gun of the helicopter, their view turns with it, as player 1's always did.

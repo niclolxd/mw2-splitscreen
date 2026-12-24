@@ -2967,7 +2967,7 @@ void p2_menu_draw() {  // looks like the one of the MW3 mod
   ui_text(h, x, top + 328 * k, 0.28f * k, hint);
   const Half other = half_on_screen(0);
   const char* const told = "PLAYER 2 PAUSED THE GAME";
-  ui_text(told, float(other.x) + (float(other.w) - ui_width(told, 0.32f * k)) / 2, float(other.y + other.h) - 24 * k, 0.32f * k, white);
+  ui_text(told, float(other.x) + (float(other.w) - ui_width(told, 0.32f * k)) / 2, side_by_side() ? float(other.h) / 2 : float(other.y + other.h) - 24 * k, 0.32f * k, white);
 }
 void end_hint_draw() {  // under the end screen, which names no buttons
   if (!g_split || !*end_popup() || !game_menu_input() || (!g_pads[0].on && !g_pads[1].on)) return;
