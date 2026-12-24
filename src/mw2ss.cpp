@@ -142,7 +142,19 @@ constexpr int g_try = 0;
 #endif
 bool g_local = false;  // a match with player 2 on this computer
 
-int g_pass = 0;  // which half is being built and drawn: 0 the upper, 1 the lower
+int g_pass = 0;  // which half is being built and drawn: 0 player 1's, 1 player 2's
+// Where player 1's half is: 0 top, 1 bottom, 2 left, 3 right. Player 2 has the other one.
+int g_place = 0;
+bool side_by_side() { return g_place >= 2; }
+struct Half { int x, y, w, h; };
+Half half_of(int pass, int w, int h) {
+  const bool second = pass != (g_place & 1);  // the lower or the right one
+  if (side_by_side()) return {second ? w / 2 : 0, 0, w / 2, h};
+  return {0, second ? h / 2 : 0, w, h / 2};
+}
+Half half_on_screen(int pass) { return half_of(pass, at<int>(0x140548bfc), at<int>(0x140548c00)); }
+// A half as high as the screen is narrow: with the usual height of the view one would see little to the left and right. A bit more of both.
+constexpr float kSideView = 1.25f;
 
 #ifdef MW2SS_TEST
 // "!speed 1": once a second how many pictures there were and what took the time, in ms
@@ -280,9 +292,11 @@ void hook_scene(Refdef* r) {  // 0x140094257: the end of 0x1400941b0
 #endif
   if (!g_split) return render(r);
   const Refdef was = *r;
-  r->h = was.h / 2;
-  r->y = was.y + g_pass * r->h;
-  r->tanY = was.tanY * float(r->h) / float(was.h);
+  const Half half = half_of(g_pass, was.w, was.h);
+  const float wider = side_by_side() ? kSideView : 1.f;
+  r->x = was.x + half.x, r->y = was.y + half.y, r->w = half.w, r->h = half.h;
+  r->tanX = was.tanX * wider * float(r->w) / float(was.w);
+  r->tanY = was.tanY * wider * float(r->h) / float(was.h);
   render_half(r);
   *r = was;
 }
@@ -1996,7 +2010,9 @@ void hook_after_halves() {  // 0x1400d5934: from here on things are drawn over t
   reinterpret_cast<void (*)()>(va(0x14000e900))();
   if (g_split && at<int>(0x140533cb8) == 6) {
     const float line[4] = {0, 0, 0, 1};
-    ui_rect(0, float(at<int>(0x140548c00) / 2 - 1), float(at<int>(0x140548bfc)), 2, line);
+    const float w = float(at<int>(0x140548bfc)), h = float(at<int>(0x140548c00));
+    if (side_by_side()) ui_rect(w / 2 - 1, 0, 2, h, line);
+    else ui_rect(0, h / 2 - 1, w, 2, line);
   }
   if (g_menuLate && fov_preview()) {  // the menu is away for a moment: the players see what they change
     g_menuLate = false;
@@ -2423,30 +2439,37 @@ uint64_t hook_cmd_get(int lc, int n, UserCmd* out) {
 // Made for half the height alone everything is half as big: texts are drawn larger by g_hudScale, the crosshair, the scope
 // and what fills the picture are not.
 float g_hudScale = 1.3f;  // "!hud 1.3"
+float hud_scale() { return side_by_side() ? g_hudScale / 2 : g_hudScale; }  // of a half's height: texts are as large as one above the other
 void hud_place(float scale) {
   float* const p = &at<float>(0x1405e0c60);
-  const float w = float(at<int>(0x140548bfc)), h = float(at<int>(0x140548c00)) / 2;
+  const Half half = half_on_screen(g_pass);
+  const float w = float(half.w), h = float(half.h);
   // narrow edges instead of the safe area of a TV, whose settings are only changed for this calculation
   float *safe[4], was[4];
   for (int i = 0; i < 4; i++) {
     static const uintptr_t dvars[4] = {0x1405e0b60, 0x1405e0b68, 0x1405e0b70, 0x1405e0b78};  // horizontal, vertical, twice
     safe[i] = reinterpret_cast<float*>(at<uintptr_t>(dvars[i]) + 0x10);
     was[i] = *safe[i];
-    *safe[i] = 1.f - 2.f * (i & 1 ? 16.f : 24.f) * (h / 360.f) / (i & 1 ? h : w);
+    *safe[i] = 1.f - 2.f * (i & 1 ? 16.f : 24.f) * (at<int>(0x140548c00) / 720.f) / (i & 1 ? h : w);
   }
   reinterpret_cast<void (*)(float*, float, float, float, float, int, int)>(va(0x1400db0b0))(p, 0, 0, w, h, int(w), int(h));
   for (int i = 0; i < 4; i++) *safe[i] = was[i];
+  if (side_by_side() && p[0] < p[1]) {  // narrower than 4:3 the game squeezes everything: scopes were eggs
+    const float by = p[1] / p[0];
+    p[0] = p[1], p[4] = p[5];
+    for (const int i : {0xa, 0xc, 0x12, 0x14}) p[i] /= by;  // left and right edge
+  }
   p[0] *= scale;
   p[1] *= scale;
   for (const int i : {4, 5, 0xa, 0xb, 0xc, 0xd, 0x12, 0x13, 0x14, 0x15}) p[i] /= scale;
   const float left = (w - 640.f * p[0]) / 2;
-  p[0x1a] = left > 0 ? left : 0;
+  p[0x1a] = left > 0 || side_by_side() ? left : 0;
 }
 // The d-pad lies far below the middle: with larger texts in half the height its lower part was outside the picture. Up by what is missing.
 float g_dpadUp = 0;
 float dpad_missing(const float* rect) {  // x, y, w, h, then the alignments as bytes: 2 middle, 3 bottom
   const int from = reinterpret_cast<const uint8_t*>(rect)[0x11];
-  const float room = from == 2 ? 240.f / g_hudScale - 6 : from == 3 ? 0.f : 480.f / g_hudScale - 6;
+  const float room = from == 2 ? 240.f / hud_scale() - 6 : from == 3 ? 0.f : 480.f / hud_scale() - 6;
 #ifdef MW2SS_TEST
   static int told = 0;
   if (told++ < 3) logf("DPAD: %.0f %.0f, %.0f x %.0f, from %d %d", rect[0], rect[1], rect[2], rect[3], reinterpret_cast<const uint8_t*>(rect)[0x10], from);
@@ -2499,7 +2522,7 @@ void hook_draw_hud(int lc) {
   if (!show) show = reinterpret_cast<uintptr_t (*)(const char*)>(va(0x14026bdf0))("hud_drawHUD");
   const uint8_t was = show ? mem<uint8_t>(show, 0x10) : 0;
   if (g_split && g_inP2 && show && (g_p2Hud >= 0 || g_p1HudOwn)) mem<uint8_t>(show, 0x10) = g_p2Hud != 0;
-  if (g_split) hud_place(g_hudScale);
+  if (g_split) hud_place(hud_scale());
   reinterpret_cast<void (*)(int)>(va(0x140093ac0))(lc);
   if (show) mem<uint8_t>(show, 0x10) = was;
   if (g_split) reinterpret_cast<void (*)()>(va(0x1400db060))();  // the whole screen again: the game's own call
@@ -2509,7 +2532,7 @@ void hook_draw_hud(int lc) {
 // Predator, cut from hud_size 132 on) moves down to it.
 void hook_hud_text(int lc, char* text, const int* elem, float* layout) {  // 0x1400a3ed1, 0x1400a3f2f
   float &top = layout[1];
-  const float line = layout[0x89], end = float(at<int>(0x140548c00)) / 2;
+  const float line = layout[0x89], end = float(half_on_screen(g_pass).h);
   if (g_split && line > 0) {
     if (top < 0) top = 0;
     char *gap = nullptr, *last = nullptr;
@@ -2530,20 +2553,20 @@ void hook_hud_text(int lc, char* text, const int* elem, float* layout) {  // 0x1
 template <uintptr_t Fn> void hook_hud_centre(int lc) {
   if (g_split) hud_place(1.f);
   reinterpret_cast<void (*)(int)>(va(Fn))(lc);
-  if (g_split) hud_place(g_hudScale);
+  if (g_split) hud_place(hud_scale());
 }
 // Message windows: 0 notices, 1 bold ones, 2 what people say. That is the same for both: once, at the bottom of the screen.
 constexpr float kSubtitles = 0.76f;  // of the size in the normal game
 void hook_messages(int lc, int window, int x, int y, int alignX, int alignY, void* font, float scale, const float* colour, int style, int align, int mode) {  // 0x1402551a3
   if (g_split && window == 2) {
-    if (g_pass == 0) return;
-    scale *= kSubtitles * 2.f / g_hudScale;
+    if (!side_by_side() && g_pass == (g_place & 1)) return;  // side by side in both: the line is too long for the middle
+    scale *= kSubtitles * (side_by_side() ? 1.f : 2.f) / hud_scale();
   }
   reinterpret_cast<void (*)(int, int, int, int, int, int, void*, float, const float*, int, int, int)>(va(0x1400cb4f0))(
       lc, window, x, y, alignX, alignY, font, scale, colour, style, align, mode);
 }
 void hook_subtitle(int lc, const char* text, int ms, int width) {  // 0x1400a9719: smaller letters, longer lines
-  reinterpret_cast<void (*)(int, const char*, int, int)>(va(0x1400ca810))(lc, text, ms, g_split && width == 320 ? 443 : width);
+  reinterpret_cast<void (*)(int, const char*, int, int)>(va(0x1400ca810))(lc, text, ms, g_split && width == 320 ? (side_by_side() ? 370 : 443) : width);
 }
 
 void hook_bodies(int lc) {  // 0x1400bcc9c
@@ -2818,11 +2841,12 @@ void settings_save() {
   FILE* f = fopen(path, "w");
   if (!f) return logf("cannot write mw2ss.cfg");
   fputs("# MW2 Split-Screen. Read when the game starts; delete this file for the standard values.\n"
-        "# sensitivity 1 to 10, invert and aim_assist 0 or 1, fov 65 to 90, hud_size in percent (50 to 200)\n", f);
+        "# sensitivity 1 to 10, invert and aim_assist 0 or 1, fov 65 to 90, hud_size in percent (50 to 200)\n"
+        "# player1_half: 0 top, 1 bottom, 2 left, 3 right\n", f);
   for (int p = 0; p < 2; p++)
     fprintf(f, "p%d_sensitivity %d\np%d_invert %d\np%d_aim_assist %d\np%d_fov %d\n", p + 1, g_pads[p].sens, p + 1, g_pads[p].invert, p + 1, g_pads[p].assist, p + 1,
             g_pads[p].fov);
-  fprintf(f, "hud_size %d\n", int(g_hudScale * 100 + 0.5f));
+  fprintf(f, "hud_size %d\nplayer1_half %d\n", int(g_hudScale * 100 + 0.5f), g_place);
   fclose(f);
 }
 uintptr_t top_menu();
@@ -2915,16 +2939,18 @@ void p2_menu_frame() {
 }
 void p2_menu_draw() {  // looks like the one of the MW3 mod
   if (!g_p2Menu.open) return;
-  const float W = float(at<int>(0x140548bfc)), H = float(at<int>(0x140548c00)), y0 = H / 2, k = H / 720.f;
+  const float W = float(at<int>(0x140548bfc)), H = float(at<int>(0x140548c00)), k = H / 720.f;
+  const Half half = half_on_screen(1);
+  const float y0 = float(half.y), hh = float(half.h), top = side_by_side() ? y0 + hh / 4 : y0;
   const float dim[4] = {0, 0, 0, 0.6f}, white[4] = {1, 1, 1, 1}, grey[4] = {0.65f, 0.65f, 0.65f, 1};
   const float bar[4] = {1, 1, 1, 0.16f}, hint[4] = {0.8f, 0.8f, 0.8f, 0.8f};
   const Pad& p = g_pads[1];
-  ui_rect(0, y0, W, H - y0, dim);
-  const float x = W * 0.34f, w = W * 0.32f;
-  ui_text("PLAYER 2 - PAUSED", x, y0 + 62 * k, 0.55f * k, white);
+  ui_rect(float(half.x), y0, float(half.w), hh, dim);
+  const float w = W * 0.32f, x = float(half.x) + (float(half.w) - w) / 2;
+  ui_text("PLAYER 2 - PAUSED", x, top + 62 * k, 0.55f * k, white);
   static const char* const names[M_COUNT] = {"RESUME", "LOOK SENSITIVITY", "INVERT LOOK", "AIM ASSIST", "FIELD OF VIEW", "RESTART MISSION", "QUIT MISSION"};
   for (int i = 0; i < M_COUNT; i++) {
-    const float y = y0 + (97 + 32 * i) * k;
+    const float y = top + (97 + 32 * i) * k;
     const bool sel = i == g_p2Menu.item;
     if (sel) ui_rect(x - 10 * k, y - 25 * k, w + 20 * k, 32 * k, bar);
     ui_text(sel && g_p2Menu.confirm ? (i == M_QUIT ? "QUIT FOR BOTH PLAYERS?" : "RESTART FOR BOTH PLAYERS?") : names[i], x, y, 0.38f * k, sel ? white : grey);
@@ -2938,8 +2964,10 @@ void p2_menu_draw() {  // looks like the one of the MW3 mod
   const bool ps = p.slot >= 4;
   char h[80];
   snprintf(h, sizeof h, g_p2Menu.confirm ? "%s YES    %s NO" : "%s SELECT    %s BACK", button_mark("A", ps), button_mark("B", ps));
-  ui_text(h, x, H - 32 * k, 0.28f * k, hint);
-  ui_text("PLAYER 2 PAUSED THE GAME", x, y0 - 24 * k, 0.32f * k, white);
+  ui_text(h, x, top + 328 * k, 0.28f * k, hint);
+  const Half other = half_on_screen(0);
+  const char* const told = "PLAYER 2 PAUSED THE GAME";
+  ui_text(told, float(other.x) + (float(other.w) - ui_width(told, 0.32f * k)) / 2, float(other.y + other.h) - 24 * k, 0.32f * k, white);
 }
 void end_hint_draw() {  // under the end screen, which names no buttons
   if (!g_split || !*end_popup() || !game_menu_input() || (!g_pads[0].on && !g_pads[1].on)) return;
@@ -3020,15 +3048,16 @@ void settings_draw() {  // over the pause menu, at the bottom of the screen
 }
 
 void fov_bar_draw() {  // in each half, instead of the pause menu
-  const float W = float(at<int>(0x140548bfc)), H = float(at<int>(0x140548c00)), k = H / 720.f, size = 0.4f * k;
+  const float k = float(at<int>(0x140548c00)) / 720.f, size = 0.4f * k;
   const float white[4] = {1, 1, 1, 0.95f}, back[4] = {0, 0, 0, 0.55f};
   for (int i = 0; i < 2; i++) {
     if (!g_pads[i].on) continue;
     char s[120];
     snprintf(s, sizeof s, "PLAYER %d:  %s %s  FIELD OF VIEW %d", i + 1, button_mark("LT", g_pads[i].slot >= 4), button_mark("RT", g_pads[i].slot >= 4), g_pads[i].fov);
-    const float w = ui_width(s, size), y = H / 2 * float(i + 1) - 24 * k;
-    ui_rect((W - w) / 2 - 14 * k, y - 25 * k, w + 28 * k, 36 * k, back);
-    ui_text(s, (W - w) / 2, y, size, white);
+    const Half half = half_on_screen(i);
+    const float w = ui_width(s, size), x = float(half.x) + (float(half.w) - w) / 2, y = float(half.y + half.h) - 24 * k;
+    ui_rect(x - 14 * k, y - 25 * k, w + 28 * k, 36 * k, back);
+    ui_text(s, x, y, size, white);
   }
 }
 
@@ -3653,7 +3682,7 @@ const LobbyMission kMissions[] = {
     {"so_download_arcadia", "WARDRIVING"},       {"so_demo_so_bridge", "WRECKAGE"},           {"so_sabotage_cliffhanger", "ACCEPTABLE LOSSES"},
     {"so_escape_airport", "TERMINAL"},           {"so_takeover_estate", "ESTATE TAKEDOWN"},   {"so_assault_oilrig", "WETWORK"},
     {"so_juggernauts_favela", "HIGH EXPLOSIVE"}, {"so_takeover_oilrig", "ARMOR PIERCING"}};
-enum { LR_SKILL, LR_ROLE, LR_READY, LR_COUNT };
+enum { LR_SKILL, LR_ROLE, LR_PLACE, LR_READY, LR_COUNT };
 struct Lobby {
   bool on = false;                       // "SPLIT SCREEN" was chosen
   const LobbyMission* chosen = nullptr;  // picked in the list, being set up
@@ -3726,6 +3755,10 @@ const LobbyMission* lobby_focus() {  // the entries of the list bear the names o
     if (const size_t k = strlen(m.map); !strncmp(n, m.map, k) && (!n[k] || !strcmp(n + k, "_gray"))) return &m;
   return nullptr;
 }
+void place_step(int by) {
+  g_place = (g_place + by) & 3;
+  settings_save();
+}
 bool lobby_row_used(int row) { return row != LR_ROLE || (g_lobby.chosen && g_lobby.chosen->roles); }
 void lobby_reset() {
   g_lobby.chosen = nullptr;
@@ -3774,6 +3807,7 @@ bool lobby_catches(int key, int down) {  // player 1's keys at the menus; true: 
     if (const int row = lobby_row_at_mouse(); row >= 0) {
       if (!down) return true;
       l.row = row;
+      if (row == LR_PLACE) return place_step(1), true;
       if (row == LR_READY) {
         l.ready[0] = !l.ready[0];
       } else {
@@ -3806,7 +3840,8 @@ bool lobby_catches(int key, int down) {  // player 1's keys at the menus; true: 
   if (key == 0x9c || key == 0x9d) {
     if (l.row == LR_SKILL) l.skill = (l.skill - 1 + (key == 0x9d ? 1 : 2)) % 3 + 1;
     if (l.row == LR_ROLE) l.role2 = !l.role2;
-    if (l.row != LR_READY) l.ready[0] = l.ready[1] = false;
+    if (l.row == LR_PLACE) place_step(key == 0x9d ? 1 : 3);
+    else if (l.row != LR_READY) l.ready[0] = l.ready[1] = false;
   }
   if (key == 0xd || key == 0xbf) {
     if (l.row == LR_READY) l.ready[0] = !l.ready[0];
@@ -3944,6 +3979,10 @@ void lobby_draw() {  // on the right, below the picture of the mission
   const float back[4] = {0.2f, 0.2f, 0.2f, 1};
   box(x0, 454, w0, 176, back);
   float y = l.chosen ? 456 : 480;
+  const float low = l.chosen ? 6 : 0;  // the cards of the players are lower while there are rows below them
+  int rows = 0;
+  for (int i = 0; i < LR_COUNT; i++) rows += lobby_row_used(i);
+  const float step = rows > 3 ? 27 : 30;
   if (l.chosen) {
     box(x0, y, w0, 28, head);
     text(mission_name(*l.chosen), x0 + 14, y + 21, 0.38f, white);
@@ -3952,19 +3991,19 @@ void lobby_draw() {  // on the right, below the picture of the mission
   for (int p = 0; p < 2; p++) {
     const Pad& pad = g_pads[p];
     const bool here = p == 0 || pad.on, ps = pad.slot >= 4;
-    box(x0, y, w0, 40, card);
-    box(x0, y, 4, 40, l.ready[p] ? green : here ? bar : red);
+    box(x0, y, w0, 40 - low, card);
+    box(x0, y, 4, 40 - low, l.ready[p] ? green : here ? bar : red);
     snprintf(s, sizeof s, "PLAYER %d", p + 1);
-    text(s, x0 + 14, y + 18, 0.4f, white);
+    text(s, x0 + 14, y + 18 - low / 3, 0.4f, white);
     const char* device = !here ? "Connect a controller" : !pad.on ? "Keyboard and mouse" : ps ? g_hid[pad.slot - 4].name : "Xbox controller";
-    text(device, x0 + 14, y + 35, 0.31f, here ? grey : red);
-    if (l.ready[p]) right("READY", x0 + w0 - 12, y + 27, 0.46f, green);
-    else if (p == 0 || (here && !l.chosen)) right(l.chosen ? "Not ready" : p == 0 ? "Choosing a mission" : "Waiting", x0 + w0 - 12, y + 27, 0.36f, grey);
+    text(device, x0 + 14, y + 35 - low * 0.8f, 0.31f, here ? grey : red);
+    if (l.ready[p]) right("READY", x0 + w0 - 12, y + 27 - low / 2, 0.46f, green);
+    else if (p == 0 || (here && !l.chosen)) right(l.chosen ? "Not ready" : p == 0 ? "Choosing a mission" : "Waiting", x0 + w0 - 12, y + 27 - low / 2, 0.36f, grey);
     else if (here) {
       snprintf(s, sizeof s, "Press %s when ready", button_mark("A", ps));
-      right(s, x0 + w0 - 12, y + 27, 0.36f, white);
+      right(s, x0 + w0 - 12, y + 27 - low / 2, 0.36f, white);
     }
-    y += 44;
+    y += 44 - low;
   }
   if (l.bothSince) {
     const int left3 = 3 - int((GetTickCount() - l.bothSince) / 1000);
@@ -3972,24 +4011,25 @@ void lobby_draw() {  // on the right, below the picture of the mission
     box(x0, y, w0, 34, head);
     text(s, x0 + (w0 - ui_width(s, 0.42f)) / 2, y + 24, 0.42f, green);
   } else if (l.chosen) {
-    static const char* const skills[] = {"", "REGULAR", "HARDENED", "VETERAN"};
+    static const char* const skills[] = {"", "REGULAR", "HARDENED", "VETERAN"}, *const places[] = {"TOP", "BOTTOM", "LEFT", "RIGHT"};
     for (int i = 0; i < LR_COUNT; i++) {
       if (!lobby_row_used(i)) continue;
       const bool on = i == l.row;
-      box(x0, y, w0, 28, on ? bar : head);
+      box(x0, y, w0, step - 2, on ? bar : head);
       const float W = float(screen_w()), H = float(screen_h());
       g_lobbyPlace.x0 = (left + x0 * k) / W, g_lobbyPlace.x1 = (left + (x0 + w0) * k) / W;
-      g_lobbyPlace.y0[i] = y * k / H, g_lobbyPlace.y1[i] = (y + 30) * k / H;
+      g_lobbyPlace.y0[i] = y * k / H, g_lobbyPlace.y1[i] = (y + step) * k / H;
       if (i == LR_READY) snprintf(s, sizeof s, "%s", l.ready[0] ? "WAITING FOR PLAYER 2" : "READY UP");
       if (i == LR_SKILL) snprintf(s, sizeof s, "< %s >", skills[l.skill]);
       if (i == LR_ROLE) snprintf(s, sizeof s, "< PLAYER %d >", l.role2 ? 2 : 1);
+      if (i == LR_PLACE) snprintf(s, sizeof s, "< %s >", places[g_place]);
       if (i == LR_READY) {
-        text(s, x0 + 14, y + 21, 0.38f, on ? white : grey);
+        text(s, x0 + 14, y + step - 8, 0.38f, on ? white : grey);
       } else {
-        text(i == LR_SKILL ? "DIFFICULTY" : "GUNNER IN THE AIR", x0 + 14, y + 21, 0.35f, on ? white : grey);
-        right(s, x0 + w0 - 12, y + 21, 0.33f, on ? white : grey);
+        text(i == LR_SKILL ? "DIFFICULTY" : i == LR_ROLE ? "GUNNER IN THE AIR" : "PLAYER 1'S HALF", x0 + 14, y + step - 8, 0.35f, on ? white : grey);
+        right(s, x0 + w0 - 12, y + step - 8, 0.33f, on ? white : grey);
       }
-      y += 30;
+      y += step;
     }
   }
 }
@@ -4033,6 +4073,8 @@ void run_line(char* line) {
     } else {
       g_fake[p == 1 ? 0 : 1].on = false;
     }
+  } else if (!strncmp(line, "!place ", 7)) {  // 0 to 3: where player 1's half is
+    g_place = atoi(line + 7) & 3;
   } else if (!strncmp(line, "!hud ", 5)) {
     if (const float f = float(atof(line + 5)); f >= 0.5f && f <= 2.f) g_hudScale = f;
   } else if (!strncmp(line, "!only ", 6)) {  // "!only 2": a single controller is player 2's, "!only 1": player 1's
@@ -4153,7 +4195,8 @@ void settings_load() {
     if ((f = fopen(path, "w"))) {
       fputs("# MW2 Split-Screen. Read when the game starts; delete this file for the standard values.\n"
             "# sensitivity 1 to 10, invert and aim_assist 0 or 1, fov 65 to 90, hud_size in percent (50 to 200)\n"
-            "p1_sensitivity 5\np1_invert 0\np1_aim_assist 1\np1_fov 65\np2_sensitivity 5\np2_invert 0\np2_aim_assist 1\np2_fov 65\nhud_size 130\n", f);
+        "# player1_half: 0 top, 1 bottom, 2 left, 3 right\n"
+            "p1_sensitivity 5\np1_invert 0\np1_aim_assist 1\np1_fov 65\np2_sensitivity 5\np2_invert 0\np2_aim_assist 1\np2_fov 65\nhud_size 130\nplayer1_half 0\n", f);
       fclose(f);
     }
     return;
@@ -4161,6 +4204,7 @@ void settings_load() {
   while (fgets(line, sizeof line, f)) {
     int v = 0;
     if (line[0] == '#' || sscanf(line, "%31s %d", key, &v) != 2) continue;
+    if (!strcmp(key, "player1_half") && v >= 0 && v <= 3) g_place = v;
     if (!strcmp(key, "hud_size") && v >= 50 && v <= 200) g_hudScale = float(v) / 100.f;
     if (key[0] != 'p' || (key[1] != '1' && key[1] != '2') || key[2] != '_') continue;
     Pad& p = g_pads[key[1] - '1'];
