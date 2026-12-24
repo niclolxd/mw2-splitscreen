@@ -144,6 +144,48 @@ bool g_local = false;  // a match with player 2 on this computer
 
 int g_pass = 0;  // which half is being built and drawn: 0 the upper, 1 the lower
 
+#ifdef MW2SS_TEST
+// "!speed 1": once a second how many pictures there were and what took the time, in ms
+struct Speed {
+  bool on = false;
+  int n = 0;
+  double since = 0, last = 0, worst = 0;
+  double sum[5] = {}, most[5] = {};  // the match, half 1, half 2, waiting in half 1 (with the server's work ahead) and in half 2
+} g_speed;
+double speed_now() {
+  static LARGE_INTEGER f{};
+  LARGE_INTEGER t;
+  if (!f.QuadPart) QueryPerformanceFrequency(&f);
+  QueryPerformanceCounter(&t);
+  return double(t.QuadPart) * 1000 / double(f.QuadPart);
+}
+struct Timed {
+  int part;
+  double from;
+  explicit Timed(int k) : part(k), from(speed_now()) {}
+  ~Timed() {
+    const double ms = speed_now() - from;
+    g_speed.sum[part] += ms;
+    if (ms > g_speed.most[part]) g_speed.most[part] = ms;
+  }
+};
+void tell_speed() {  // once per picture
+  Speed& s = g_speed;
+  const double now = speed_now();
+  if (!s.on || !s.last) return s = Speed{s.on, 0, now, s.on ? now : 0}, void();
+  const double ms = now - s.last;
+  s.last = now;
+  s.n++;
+  if (ms > s.worst) s.worst = ms;
+  if (now - s.since < 1000) return;
+  const double n = s.n;
+  logf("SPEED %s: %d pictures, %.1f a second, %.2f ms, worst %.1f; match %.2f (%.1f), half 1 %.2f (%.1f), half 2 %.2f (%.1f), waited in 1 %.2f (%.1f), in 2 %.2f (%.1f)",
+       g_split ? "split" : "one view", s.n, n * 1000 / (now - s.since), (now - s.since) / n, s.worst, s.sum[0] / n, s.most[0], s.sum[1] / n, s.most[1], s.sum[2] / n, s.most[2],
+       s.sum[3] / n, s.most[3], s.sum[4] / n, s.most[4]);
+  s = Speed{true, 0, now, now};
+}
+#endif
+
 // ---- one renderer frame has room for the lists of ONE view with shadows: give the second its own ----
 // Frame data (0x14410fd00 while it is built, 0x144358f58 while it is drawn; two copies, 0x13d700 apart).
 constexpr uintptr_t kFrames = 0x14458fb00, kFrameSize = 0x13d700;
@@ -360,7 +402,10 @@ struct HidPad {
   DWORD lastReport = 0;
   bool onlyChanges = false;  // short Bluetooth reports may stop while nothing moves
   char name[48] = "";
-} g_hid;
+  wchar_t path[260] = L"";  // of the last pad read here, kept while it is gone: it comes back here, and so to the same player
+  uint64_t serial = 0;      // the same by cable and by Bluetooth; 0 not known
+} g_hid[2];
+SRWLOCK g_hidFind = SRWLOCK_INIT;  // held while looking for a pad: path and serial of both
 
 bool hid_parse(const uint8_t* r, DWORD n, bool dualsense, bool shortReport, XPad& out) {
   // Returns false for reports we do not understand. o = offset of the left stick X byte.
@@ -402,9 +447,23 @@ bool hid_parse(const uint8_t* r, DWORD n, bool dualsense, bool shortReport, XPad
   return true;
 }
 
-DWORD WINAPI hid_thread(void*) {
+// The Bluetooth address of a pad. By cable the pad is asked; over Bluetooth that would change its reports, but Windows knows it.
+uint64_t hid_serial(HANDLE d, bool dualsense, const HIDP_CAPS& caps) {
+  wchar_t s[128] = L"";
+  if (HidD_GetSerialNumberString(d, s, sizeof s) && wcslen(s) == 12) return wcstoull(s, nullptr, 16);
+  uint8_t r[64] = {uint8_t(dualsense ? 0x09 : 0x12)};
+  if (caps.InputReportByteLength != 64 || caps.FeatureReportByteLength > sizeof r || !HidD_GetFeature(d, r, sizeof r)) return 0;
+  uint64_t n = 0;
+  for (int i = 6; i > 0; i--) n = n << 8 | r[i];
+  return n;
+}
+DWORD WINAPI hid_thread(void* second) {
+  HidPad& pad = g_hid[second ? 1 : 0];
+  const HidPad& other = g_hid[second ? 0 : 1];
+  while (second && !g_hid[0].path[0]) Sleep(1000);  // a single pad is always the first
   for (;;) {
-    // Find a PlayStation pad.
+    // Find a PlayStation pad that is not the other one.
+    AcquireSRWLockExclusive(&g_hidFind);
     HANDLE h = INVALID_HANDLE_VALUE;
     bool dualsense = false;
     DWORD len = 64;  // of a report: 64 over USB, more over Bluetooth, also for the short ones (the rest is padding)
@@ -418,7 +477,7 @@ DWORD WINAPI hid_thread(void*) {
       auto* det = static_cast<SP_DEVICE_INTERFACE_DETAIL_DATA_W*>(calloc(1, need));
       if (!det) continue;
       det->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W);
-      if (SetupDiGetDeviceInterfaceDetailW(set, &ifd, det, need, nullptr, nullptr)) {
+      if (SetupDiGetDeviceInterfaceDetailW(set, &ifd, det, need, nullptr, nullptr) && wcsncmp(det->DevicePath, other.path, 259)) {
         HANDLE d = CreateFileW(det->DevicePath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
         if (d != INVALID_HANDLE_VALUE) {
           HIDD_ATTRIBUTES a{sizeof a};
@@ -429,11 +488,18 @@ DWORD WINAPI hid_thread(void*) {
                     HidD_GetPreparsedData(d, &pp) && HidP_GetCaps(pp, &caps) == HIDP_STATUS_SUCCESS &&
                     caps.UsagePage == 1 && (caps.Usage == 5 || caps.Usage == 4);  // the gamepad collection
           if (pp) HidD_FreePreparsedData(pp);
+          uint64_t serial = 0;
+          if (ok) {
+            dualsense = a.ProductID == 0x0ce6 || a.ProductID == 0x0df2;
+            serial = hid_serial(d, dualsense, caps);
+            ok = !serial || serial != other.serial;  // else the other pad, by cable and Bluetooth at once
+          }
           if (ok) {
             h = d;
-            dualsense = a.ProductID == 0x0ce6 || a.ProductID == 0x0df2;
             len = caps.InputReportByteLength;
-            snprintf(g_hid.name, sizeof g_hid.name, "%s", dualsense ? "DualSense" : "DualShock 4");
+            snprintf(pad.name, sizeof pad.name, "%s", dualsense ? "DualSense" : "DualShock 4");
+            wcsncpy(pad.path, det->DevicePath, 259);
+            pad.serial = serial;
           } else {
             CloseHandle(d);
           }
@@ -442,11 +508,12 @@ DWORD WINAPI hid_thread(void*) {
       free(det);
     }
     if (set != INVALID_HANDLE_VALUE) SetupDiDestroyDeviceInfoList(set);
+    ReleaseSRWLockExclusive(&g_hidFind);
     if (h == INVALID_HANDLE_VALUE) {
       Sleep(2000);
       continue;
     }
-    logf("playstation pad found (%s, reports of %lu bytes)", g_hid.name, len);
+    logf("playstation pad %d found (%s, reports of %lu bytes)", second ? 2 : 1, pad.name, len);
     uint8_t buf[1024];
     if (len < 10 || len > sizeof buf) len = sizeof buf;
     DWORD n = 0;
@@ -454,28 +521,28 @@ DWORD WINAPI hid_thread(void*) {
       XPad p;
       const bool shortReport = buf[0] == 0x01 && len != 64;
       if (!hid_parse(buf, n, dualsense, shortReport, p)) continue;
-      EnterCriticalSection(&g_hid.lock);
-      g_hid.state = p;
-      g_hid.open = true;
-      g_hid.onlyChanges = shortReport;
-      g_hid.lastReport = GetTickCount();
-      LeaveCriticalSection(&g_hid.lock);
+      EnterCriticalSection(&pad.lock);
+      pad.state = p;
+      pad.open = true;
+      pad.onlyChanges = shortReport;
+      pad.lastReport = GetTickCount();
+      LeaveCriticalSection(&pad.lock);
     }
-    EnterCriticalSection(&g_hid.lock);
-    g_hid.open = false;
-    g_hid.state = XPad{};
-    LeaveCriticalSection(&g_hid.lock);
+    EnterCriticalSection(&pad.lock);
+    pad.open = false;
+    pad.state = XPad{};
+    LeaveCriticalSection(&pad.lock);
     CloseHandle(h);
-    logf("playstation pad disconnected");
+    logf("playstation pad %d disconnected", second ? 2 : 1);
     Sleep(1000);
   }
 }
 
-bool hid_get(XPad& out) {
-  EnterCriticalSection(&g_hid.lock);
-  const bool ok = g_hid.open && (g_hid.onlyChanges || GetTickCount() - g_hid.lastReport < 1000);
-  if (ok) out = g_hid.state;
-  LeaveCriticalSection(&g_hid.lock);
+bool hid_get(HidPad& pad, XPad& out) {
+  EnterCriticalSection(&pad.lock);
+  const bool ok = pad.open && (pad.onlyChanges || GetTickCount() - pad.lastReport < 1000);
+  if (ok) out = pad.state;
+  LeaveCriticalSection(&pad.lock);
   return ok;
 }
 
@@ -533,6 +600,7 @@ uintptr_t p2_ps() {  // real address, 0 while there is no player 2
   const uintptr_t ps = at<uintptr_t>(kGentities + 0x2a0 + 0x108);
   return ps && mem<int>(ps, 0xaca4) == 2 ? ps : 0;
 }
+bool online_coop() { return !g_local && at<uint8_t>(0x14052fb5c); }  // with a friend, through the game's own lobby
 bool game_menu_input() { return at<uint32_t>(0x140533cb0) & 0x11; }  // 0x10 a menu, 1 the console
 // Player 2's own pause menu, in the lower half. It pauses the game for both.
 enum { M_RESUME, M_SENS, M_INVERT, M_ASSIST, M_FOV, M_RESTART, M_QUIT, M_COUNT };
@@ -548,7 +616,7 @@ bool dvar_bool(uintptr_t holder) { return at<uintptr_t>(holder) && mem<uint8_t>(
 
 // ---- who holds which pad ----
 struct Pad {
-  int slot = -1;  // XInput slot; 4: the PlayStation pad read directly
+  int slot = -1;  // XInput slot; 4, 5: a PlayStation pad read directly
   bool on = false;
   XPad now{};
   WORD prev = 0, held = 0, b = 0, pressed = 0, released = 0;  // held: still down from a menu, ignored until up
@@ -563,54 +631,87 @@ bool g_p1Keyboard = false;  // player 1 stays on the keyboard: a single pad is p
 bool g_p2Wanted = false;    // set by the lobby once player 2 takes part; until then a single pad is player 1's
 
 bool pad_read(int slot, XPad& out) {
-  if (slot == 4) return hid_get(out);
+  if (slot >= 4) return hid_get(g_hid[slot - 4], out);
   return slot >= 0 && g_xget && g_xget(DWORD(slot), &out) == ERROR_SUCCESS;
 }
+int g_padWas[2] = {-1, -1};  // the slot each player had last in this match
 bool g_slotUsed[4] = {};  // as of the last look at all of them, once a second: asking an empty slot takes long
+// Are two pads one, seen in two ways? They go down at the same moment, four times in a row, with the sticks alike.
+// (The same buttons were not enough: two players in a menu do that at times, and player 2's pad was gone until it was plugged in again.)
+struct PadTwin {
+  int same = 0;
+  WORD was[2] = {};
+  DWORD since[2] = {}, apart = 0;  // apart: since when the two differ
+  bool seen[2] = {};               // these buttons of the one were met by the other
+};
+bool pads_alike(PadTwin& t, const XPad& a, const XPad& b) {  // once per picture
+  const DWORD now = tick();
+  const WORD is[2] = {a.buttons, b.buttons};
+  for (int k = 0; k < 2; k++) {
+    if (is[k] == t.was[k]) continue;
+    if (t.was[k] && !t.seen[k]) t.same = 0;  // a press of one pad only
+    t.was[k] = is[k], t.since[k] = now, t.seen[k] = false;
+  }
+  if (is[0] != is[1] || abs(a.lx - b.lx) + abs(a.ly - b.ly) + abs(a.rx - b.rx) + abs(a.ry - b.ry) > 0x4000) {
+    // for a moment: one is read later than the other. Longer: another player's pad
+    if (!t.apart) t.apart = now;
+    else if (now - t.apart > 150) t.same = 0;
+    return false;
+  }
+  t.apart = 0;
+  if (is[0] && !t.seen[0] && !t.seen[1]) t.same = abs(int(t.since[0] - t.since[1])) <= 80 ? t.same + 1 : 0;
+  t.seen[0] = t.seen[1] = true;
+  return t.same >= 4;
+}
 // Steam may present the PlayStation pad as an Xbox pad, too: then both show the same buttons at the same time.
-bool hid_is_double() {
-  static int same[4] = {};
-  static WORD last[4] = {};
-  static DWORD apart[4] = {};  // since when the two show different buttons
-  static bool yes = false;
+// Other programs make a second PlayStation pad of it: so slot 5 is also compared with slot 4.
+bool hid_is_double(int slot) {
+  static struct {
+    PadTwin with[5];
+    bool yes, before;  // before: it was one until it was unplugged, so one press is enough
+  } seen[2] = {};
+  auto& [with, yes, before] = seen[slot - 4];
   XPad hid, x;
-  if (!hid_get(hid)) {
-    memset(same, 0, sizeof same);
+  if (!pad_read(slot, hid)) {
+    before |= yes;
+    for (PadTwin& t : with) t = PadTwin{before ? 3 : 0};
     return yes = false;
   }
-  if (yes) return true;
-  for (int i = 0; i < 4; i++) {
-    if (!hid.buttons || !g_slotUsed[i] || !pad_read(i, x)) continue;
-    if (x.buttons != hid.buttons) {  // for a moment: one is read later than the other. Longer: another player's pad
-      const DWORD t = tick();
-      if (!apart[i]) apart[i] = t;
-      else if (t - apart[i] > 150) same[i] = 0, last[i] = 0;
-      continue;
-    }
-    apart[i] = 0;
-    if (hid.buttons != last[i] && ++same[i] >= 4) yes = true, logf("the PlayStation pad is also XInput slot %d", i);
-    last[i] = hid.buttons;
+  if (yes) {  // of nothing, once Steam stopped showing it
+    bool any = slot == 5 && pad_read(4, x);
+    for (const bool used : g_slotUsed) any |= used;
+    return yes = any;
   }
-  if (!hid.buttons) memset(apart, 0, sizeof apart);
+  for (int i = 0; i < slot; i++)
+    if ((i >= 4 || g_slotUsed[i]) && pad_read(i, x) && pads_alike(with[i], x, hid)) {
+      yes = true, g_padWas[0] = g_padWas[1] = -1;
+      logf("PlayStation pad %d is also %s %d", slot - 3, i == 4 ? "PlayStation pad" : "XInput slot", i == 4 ? 1 : i);
+    }
   return yes;
 }
 void pads_assign() {
-  bool there[5];
+  bool there[6];
   XPad p;
   int count = 0;
-  for (int i = 0; i < 5; i++) {
-    count += there[i] = pad_read(i, p) && !(i == 4 && hid_is_double());
+  for (int i = 0; i < 6; i++) {
+    count += there[i] = pad_read(i, p) && !(i >= 4 && hid_is_double(i));
     if (i < 4) g_slotUsed[i] = there[i];
   }
   for (int k = 0; k < 2; k++)
     if (g_pads[k].slot >= 0 && !there[g_pads[k].slot]) logf("player %d's pad is gone", k + 1), g_pads[k].slot = -1;
-  const bool oneForP2 = g_p1Keyboard && count == 1;
+  if (!g_local) g_padWas[0] = g_padWas[1] = -1;
+  const bool oneForP2 = g_p1Keyboard && count == 1 && g_padWas[0] < 0;
+  // Both off, as when the computer slept: a pad that comes back alone waits for its player. An XInput slot only tells the kind.
+  auto like = [](int a, int b) { return a >= 0 && (a == b || (a < 4 && b < 4)); };
+  auto others = [&](int k, int i) { return g_pads[1 - k].slot < 0 && like(g_padWas[1 - k], i) && !like(g_padWas[k], i); };
   if (oneForP2) g_pads[0].slot = -1;
   for (int k = oneForP2 ? 1 : 0; k < 2; k++) {
     if (k == 1 && !g_p2Wanted && !oneForP2) break;
-    for (int i = 0; i < 5 && g_pads[k].slot < 0; i++)
-      if (there[i] && i != g_pads[1 - k].slot) g_pads[k].slot = i, logf("player %d: %s %d", k + 1, i == 4 ? g_hid.name : "XInput slot", i);
+    for (int i = 0; i < 6 && g_pads[k].slot < 0; i++)
+      if (there[i] && i != g_pads[1 - k].slot && !others(k, i)) g_pads[k].slot = i, logf("player %d: %s %d", k + 1, i >= 4 ? g_hid[i - 4].name : "XInput slot", i);
   }
+  for (int k = 0; k < 2; k++)
+    if (g_local && g_pads[k].slot >= 0) g_padWas[k] = g_pads[k].slot;
 }
 #ifdef MW2SS_TEST
 struct Fake { bool on = false; XPad pad{}; DWORD until = 0; } g_fake[2];
@@ -623,7 +724,8 @@ float g_p2Sway[5] = {};  // player 2's gun: pitch and yaw beside the view, and t
 constexpr int kP2Queue = 100;
 void pads_poll() {
   static DWORD scan = 0;
-  hid_is_double();
+  hid_is_double(4);
+  hid_is_double(5);
   if (!scan || GetTickCount() - scan > 1000) scan = tick(), pads_assign();
   for (Pad& p : g_pads) {
     p.on = pad_read(p.slot, p.now);
@@ -647,7 +749,7 @@ void pad_forget(Pad& p) {  // what is down now counts only after it was let go
   p.b = p.prev = p.pressed = p.released = 0;
 }
 bool pads_init() {
-  CloseHandle(CreateThread(nullptr, 0, hid_thread, nullptr, 0, nullptr));
+  for (HidPad& pad : g_hid) CloseHandle(CreateThread(nullptr, 0, hid_thread, &pad == g_hid ? nullptr : &pad, 0, nullptr));
   for (const char* dll : {"xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll"})
     if (HMODULE m = LoadLibraryA(dll))
       if ((g_xget = reinterpret_cast<XInputGetState_t>(GetProcAddress(m, "XInputGetState")))) return true;
@@ -677,6 +779,7 @@ struct AimTarget {
 };
 // The enemy nearest the crosshair among those the server part sees from this player's eye (list rebuilt every server frame).
 bool aim_target(int player, const float* eye, const float* ang, AimTarget& best) {
+  if (online_coop() && at<int>(0x140543200) == 2) player = 1;  // a guest at a friend's match: the second list is ours (0x14006b230)
   const uintptr_t list = 0x1403d1b38 + uintptr_t(player) * 0x210c;  // 0x2c each, number of the entity first
   int n = at<int>(0x1403d2638 + uintptr_t(player) * 0x210c);
   n = n < 0 ? 0 : n > 64 ? 64 : n;
@@ -791,6 +894,8 @@ void game_key(int command, int id) {  // 0x1400ce450: the function behind every 
   reinterpret_cast<void (*)(int, int, int)>(va(0x1400ce450))(0, command, id);
 }
 void menu_key(int key) {  // CL_KeyEvent: down and up
+  // Select on a row of the key settings makes the game wait for a key and bind it. A controller's would replace both keys there: call it off.
+  if (at<int>(0x141a4a220)) key = 0x1b;
   auto event = reinterpret_cast<void (*)(int, int, int, int)>(va(0x1400d0f80));
   event(0, key, 1, at<int>(0x1413260f0));
   event(0, key, 0, at<int>(0x1413260f0));
@@ -824,7 +929,7 @@ void p1_buttons() {  // once per picture, before the game builds the command
   static bool fire = false, aim = false, menuWas = false;
   const bool menu = game_menu_input(), match = at<int>(0x140533cb8) == 6, play = match && !menu && !g_p2Menu.open;
   static bool playWas = false;
-  if (play && !playWas) game_key(2, 1100), game_key(14, 1101), game_key(10, 1003);  // released while the match was loading: fire, aim, sprint
+  if (play && !playWas && (g_local || p.on)) game_key(2, 1100), game_key(14, 1101), game_key(10, 1003);  // released while the match was loading: fire, aim, sprint
   playWas = play;
   const bool fireNow = trigger_down(0, match ? at<int>(kP1Ps + 0x2b4) : 0, p.now.rt) && play, aimNow = play && p.now.lt > (aim ? 20 : 30);
   for (int i = 0; i < int(sizeof kKeys / sizeof *kKeys); i++) {
@@ -849,6 +954,7 @@ void p1_buttons() {  // once per picture, before the game builds the command
       if (m.lx < -18000) b |= X_LEFT;
       if (m.lx > 18000) b |= X_RIGHT;
     }
+    if (at<int>(0x141a49dc4) == 3 && (b & (X_A | X_X))) b |= X_B;  // film of the load, "click to continue": the game takes only ESC or the mouse
     if (!menuWas) was = b;  // still down from the match
     const DWORD t = GetTickCount();
     for (const auto& k : kMenu) {
@@ -867,6 +973,8 @@ void p1_buttons() {  // once per picture, before the game builds the command
     }
     if ((p.pressed & X_START) || lost) menu_key(0x1b);
     if (play && (p.pressed & X_Y)) game_key(64, 1102);  // weapnext
+  } else if (const int state = at<int>(0x140533cb8); (state == 1 || state == 2) && (p.pressed & (X_A | X_B | X_START))) {
+    menu_key(0x1b);  // a film before the menus
   }
   menuWas = menu;
 }
@@ -890,6 +998,13 @@ void hook_p1_mouse(UserCmd* c, float weaponTime) {  // 0x1400d0583: buttons and 
     if (mx != 0 || my != 0) c->forward = int8_t(my * 127.f), c->right = int8_t(mx * 127.f);
   }
   reinterpret_cast<void (*)(UserCmd*, float)>(va(0x1400cfcf0))(c, weaponTime);
+}
+// Climbing the ice and the crawl at the end of the campaign ask for "mouse1" (left hand) and "mouse2" (right hand) themselves, whatever is
+// bound to them: with a controller nobody got up there. The left and the right trigger. The game refuses this question in co-op.
+int hook_key_down(int lc, const char* key) {  // 0x14016415f, server part
+  const Pad& p = g_pads[0];
+  if (key && p.on && !menu_has_input() && ((!_stricmp(key, "mouse1") && p.now.lt > 30) || (!_stricmp(key, "mouse2") && p.now.rt > 30))) return 1;
+  return reinterpret_cast<int (*)(int, const char*)>(va(0x1400d0f40))(lc, key);
 }
 int8_t axis8(float v) { return int8_t(v > 1 ? 127.f : v < -1 ? -127.f : v * 127.f); }
 void hook_p1_remote(int lc, UserCmd* c) {  // 0x1400d053c: steering a missile
@@ -1110,7 +1225,7 @@ void p2_weapon(uintptr_t ps, uint32_t& buttons) {  // once per picture
   if (cur ? (cur == g_p2.sel && since > 300) || since > 6000 || lost : lost) g_p2.sel = cur ? cur : p2_has(ps, g_p2.back) ? g_p2.back : 0;
   const uint32_t pmf = mem<uint32_t>(ps, 0xc), wf = mem<uint32_t>(ps, 0x2bc), ef = mem<uint32_t>(ps, 0xac);
   const bool dead = mem<int>(ps, 4) >= 6;
-  if (!g_p2.sel && !dead && since > 1000) p2_cycle(ps, false);
+  if (!g_p2.sel && !dead && since > 1000 && !p2_switch_waits()) p2_cycle(ps, false);
   if (g_p2.slot >= 0) {  // 0x1400c0a30, conditions of 0x1400c0950
     const int slot = g_p2.slot, type = mem<int>(ps, 0x430 + slot * 4), w = mem<int>(ps, 0x440 + slot * 4);
     g_p2.slot = -1;
@@ -1384,6 +1499,7 @@ void test_aim() {  // looks at the nearest soldier
 void settings_input();
 void settings_draw();
 void end_hint_draw();
+void end_p2_draw();
 float ui_width(const char* s, float scale);
 void p2_menu_frame();
 void p2_menu_draw();
@@ -1412,6 +1528,7 @@ bool install_input() {
   h(0x14015a729, 0x140167d30, hook_damage);
 #endif
   h(0x1400d053c, 0x1400cff70, hook_p1_remote);
+  h(0x14016415f, 0x1400d0f40, hook_key_down);
   h(0x1400bd2c5, 0x14006a570, hook_aim_targets);
   h(0x140173f0e, 0x14015ce10, hook_pull_input);
   h(0x1401745b6, 0x14015ce10, hook_pull_input);
@@ -1873,11 +1990,18 @@ void hook_menu(int lc) {  // 0x1400d590f: would go into the list of the lower ha
   else reinterpret_cast<void (*)(int)>(va(0x14024d540))(lc);
 }
 void ui_rect(float x, float y, float w, float h, const float* rgba);
+bool fov_preview();
+void fov_bar_draw();
 void hook_after_halves() {  // 0x1400d5934: from here on things are drawn over the whole screen
   reinterpret_cast<void (*)()>(va(0x14000e900))();
   if (g_split && at<int>(0x140533cb8) == 6) {
     const float line[4] = {0, 0, 0, 1};
     ui_rect(0, float(at<int>(0x140548c00) / 2 - 1), float(at<int>(0x140548bfc)), 2, line);
+  }
+  if (g_menuLate && fov_preview()) {  // the menu is away for a moment: the players see what they change
+    g_menuLate = false;
+    fov_bar_draw();
+    return;
   }
   if (!g_menuLate) return p2_menu_draw();
   g_menuLate = false;
@@ -1889,6 +2013,7 @@ void hook_after_halves() {  // 0x1400d5934: from here on things are drawn over t
   reinterpret_cast<void (*)(int)>(va(0x14024d540))(0);
   reinterpret_cast<void (*)()>(va(0x1400dad20))();
   settings_draw();
+  end_p2_draw();
   end_hint_draw();
 }
 
@@ -1896,9 +2021,19 @@ void hook_after_halves() {  // 0x1400d5934: from here on things are drawn over t
 // views that was twice a picture: a loop only one half asks for (effects, what a hurt player hears) was stopped by the other and
 // began again, over and over. Now once, after both halves.
 bool g_halves = false, g_soundsDue = false;
+#ifdef MW2SS_TEST
+void popping_updated();
+int g_popPictures = 0;
+#endif
 void hook_sound_update() {  // calls of 0x1400d5190
-  if (g_halves) g_soundsDue = true;
-  else reinterpret_cast<void (*)()>(va(0x1400d5190))();
+  if (g_halves && !(g_try & 64)) {  // "!try 64": in each half, as it was once, to see that "!popping" tells
+    g_soundsDue = true;
+    return;
+  }
+#ifdef MW2SS_TEST
+  popping_updated();
+#endif
+  reinterpret_cast<void (*)()>(va(0x1400d5190))();
 }
 
 // The whole match frame. Replaces hook_active_frame.
@@ -1936,9 +2071,36 @@ template <class F> void with_roles(const char* what, F f) {
 #ifdef MW2SS_TEST
 extern bool g_trace;
 #endif
+// The scripts run in there, too, and the AC-130 works its zoom out from cg_fov: for them it is the game's own angle, not that of player 1.
+struct PlainFov {
+  float* v = nullptr;
+  float own = 0;
+  PlainFov() {
+    const uintptr_t dvar = at<uintptr_t>(0x14051e1a8);
+    if (!g_split || !dvar || g_pads[0].fov == 65 || mem<float>(dvar, 0x10) != float(g_pads[0].fov) + 0.01f) return;  // as OwnFov sets it
+    v = &mem<float>(dvar, 0x10), own = *v;
+    *v = 65;
+  }
+  ~PlainFov() {
+    if (v && *v == 65) *v = own;
+  }
+};
 uint64_t hook_server_ahead() {  // 0x140233de0, called by the picture of the match
   if (g_inP2) return 0;
+#ifdef MW2SS_TEST
+  const Timed t(3);
+#endif
+  const PlainFov plain;
   return reinterpret_cast<uint64_t (*)()>(va(0x140233de0))();
+}
+// Before a picture is built the game waits until the graphics card is done with the last one, 12 ms at most, against slow controls. Player
+// 1's half has waited, and nothing went to the card since. Once more in player 2's half would only let the card stand still.
+void hook_card_wait(uintptr_t work) {  // 0x1400bcc65
+#ifdef MW2SS_TEST
+  const Timed t(g_inP2 ? 4 : 3);
+#endif
+  if (g_inP2 && !(g_try & 32)) return;
+  reinterpret_cast<void (*)(uintptr_t)>(va(0x1400d5130))(work);
 }
 template <uintptr_t kFn> void hook_server_step() {  // 0x1402349a0 hands the orders over: only to those who sit here
 #ifdef MW2SS_TEST
@@ -2081,6 +2243,7 @@ void p2_other_events() {  // in player 2's half, after the events of their own s
   g_p2HitCount = g_bulletCount = 0;
 }
 // Each player's own view angle: cg_fov while their half is made. Missions that set another angle themselves keep it.
+float* g_fovSet = nullptr;  // cg_fov while it is a player's own
 struct OwnFov {
   float* v = nullptr;
   float was = 0;
@@ -2098,14 +2261,19 @@ struct OwnFov {
     }
     v = &now, was = now;
     now = set = float(g_pads[player].fov) + 0.01f;
+    g_fovSet = v;
   }
   ~OwnFov() {
-    if (v) *v = was;
+    if (v) *v = was, g_fovSet = nullptr;
   }
 };
 void hook_active_frame(int lc, int a, int b) {  // 0x1400d58fa
   g_drawThread = GetCurrentThreadId();
   auto frame = reinterpret_cast<void (*)(int, int, int)>(va(0x1400bca00));
+#ifdef MW2SS_TEST
+  const Timed t(0);
+  g_popPictures++;
+#endif
   g_pass = 0;
   const bool p2 = g_views > 1 && two_players() && (g_cg2 || g_ps2New);
   g_split = p2;
@@ -2122,6 +2290,9 @@ void hook_active_frame(int lc, int a, int b) {  // 0x1400d58fa
   g_p2HitCount = g_bulletCount = 0;
   {
     const OwnFov own(0);
+#ifdef MW2SS_TEST
+    const Timed t(1);
+#endif
     frame(lc, a, b);
   }
   // The list of 2D commands of a view ends with a zero that the game writes once per picture. Without one here the upper half
@@ -2158,6 +2329,9 @@ void hook_active_frame(int lc, int a, int b) {  // 0x1400d58fa
   memcpy(g_shakesP2, reinterpret_cast<void*>(va(0x1403efcf0)), sizeof g_shakesP2);
   {
     const OwnFov own(1);
+#ifdef MW2SS_TEST
+    const Timed t(2);
+#endif
     frame(0, 0, 0);
   }
   p2_boost_end(time);
@@ -2199,13 +2373,28 @@ void hook_reverb_off(int channel, int fade) {
 void hook_reverb(int channel, uintptr_t room, float dry, float wet, uintptr_t flags) {
   if (!g_inP2) reinterpret_cast<void (*)(int, uintptr_t, float, float, uintptr_t)>(va(0x14023d140))(channel, room, dry, wet, flags);
 }
+bool g_p1Stunned = false;
+uintptr_t g_p1Ringing = 0;  // the loop asked for in player 1's half of this picture
 void hook_shellshock(uintptr_t lc, uintptr_t kind, int start, int length) {  // 0x1400bcbdc
-  if (g_inP2 && (!start || at<int>(0x14051dca8) - start >= length)) {  // not stunned: leave player 1's sound alone
+  const bool over = !start || at<int>(0x14051dca8) - start >= length;
+  if (!g_inP2) g_p1Stunned = !over, g_p1Ringing = 0;
+  if (g_inP2 && (!start || !kind || (over && g_p1Stunned))) {  // not stunned: leave player 1's sound alone
     at<float>(0x14043b5b8) = 1.0f;
     at<int>(0x14043b5bc) = at<int>(0x14043b5c0) = at<int>(0x14043b5c4) = at<int>(0x14043b5d0) = 0;
     return;
   }
   reinterpret_cast<void (*)(uintptr_t, uintptr_t, int, int)>(va(0x1400b7a20))(lc, kind, start, length);
+}
+
+// The ringing belongs to nobody (entity 0x7ff). On a channel with one sound per entity two different ones would stop each other in every
+// picture, and the closing sound of one player the ringing of the other: player 2's then belong to the world (0x7fe).
+uint32_t hook_ringing(uintptr_t alias, uintptr_t alias2, float mix, float volume, uint32_t ent, const float* place, uint32_t from, uint32_t how) {  // 0x1400b7f61
+  if (!g_inP2) g_p1Ringing = alias;
+  else if (g_p1Ringing && alias && strcmp(mem<const char*>(g_p1Ringing, 0), mem<const char*>(alias, 0))) ent = 0x7fe;
+  return reinterpret_cast<uint32_t (*)(uintptr_t, uintptr_t, float, float, uint32_t, const float*, uint32_t, uint32_t)>(va(0x14023a060))(alias, alias2, mix, volume, ent, place, from, how);
+}
+uint32_t hook_ringing_end(uintptr_t alias, uint32_t ent, const float* place, uint32_t from, uint32_t how) {  // 0x1400b7fd5
+  return reinterpret_cast<uint32_t (*)(uintptr_t, uint32_t, const float*, uint32_t, uint32_t)>(va(0x14023a880))(alias, g_inP2 && g_p1Ringing ? 0x7fe : ent, place, from, how);
 }
 
 // The commands a view looks at (0x1400ca200 the last number, 0x1400ca300 one of them): player 2's own in their half.
@@ -2516,14 +2705,23 @@ float button_room(char id, void* font) { return button_height(font) * (button_as
 const char* button_mark(const char* name, bool ps);
 // "Back - ESC" in the game's menus: with a controller in player 1's hands the button that does the same (B is sent as ESC).
 const char* menu_text(const char* s, char (&own)[256]) {
-  if (!s || !g_pads[0].on || !game_menu_input()) return s;
+  if (!s || !g_pads[0].on) return s;
+  if (!game_menu_input()) {  // the hints of the campaign for hook_key_down; they name no command
+    if (g_local) return s;
+    for (const char* mouse : {"Left Mouse", "Right Mouse"})
+      if (const char* m = strstr(s, mouse); m && strlen(s) < 200) {
+        snprintf(own, sizeof own, "%.*s%s%s", int(m - s), s, button_mark(*mouse == 'L' ? "LT" : "RT", g_pads[0].slot >= 4), m + strlen(mouse));
+        return own;
+      }
+    return s;
+  }
   size_t n = strlen(s);
   if (n < 3 || n > 200) return s;
   const char* tail = s + n;  // "Back ^0- ^3ESC^7": colours behind it stay
   while (n > 3 && (s[n - 1] == ' ' || (s[n - 2] == '^' && isdigit(static_cast<unsigned char>(s[n - 1]))))) n -= s[n - 1] == ' ' ? 1 : 2, tail = s + n;
   if (strncmp(s + n - 3, "ESC", 3)) return s;
   if (n > 3 && isalpha(static_cast<unsigned char>(s[n - 4]))) return s;  // the end of another word
-  snprintf(own, sizeof own, "%.*s%s%s", int(n - 3), s, button_mark("B", g_pads[0].slot == 4), tail);
+  snprintf(own, sizeof own, "%.*s%s%s", int(n - 3), s, button_mark("B", g_pads[0].slot >= 4), tail);
   return own;
 }
 int hook_text_width(const char* s, int max, void* font) {  // 0x140009b30
@@ -2627,6 +2825,11 @@ bool settings_up() {  // not in the options or the question before quitting
   const uintptr_t m = top_menu();
   return m && !strcmp(menu_name(m), "pausedmenu");
 }
+DWORD g_fovAt = 0;  // when the view was last changed in player 1's pause menu
+bool fov_preview() {
+  if (g_fovAt && (tick() - g_fovAt > 1500 || !settings_up())) g_fovAt = 0;
+  return g_fovAt != 0;
+}
 void fov_step(Pad& p, int by);
 void settings_input() {  // once per picture; these buttons do nothing in the game's menus
   static WORD was[2] = {};
@@ -2639,7 +2842,7 @@ void settings_input() {  // once per picture; these buttons do nothing in the ga
     if (!p.on || !up) continue;
     static int triggers[2] = {};
     const int pull = p.now.rt > 100 ? 1 : p.now.lt > 100 ? -1 : 0;
-    if (pull && pull != triggers[i]) fov_step(p, pull), changed = true;
+    if (pull && pull != triggers[i]) fov_step(p, pull), g_fovAt = tick(), changed = true;
     triggers[i] = pull;
     if ((down & X_RB) && p.sens < 10) p.sens++, changed = true;
     if ((down & X_LB) && p.sens > 1) p.sens--, changed = true;
@@ -2724,7 +2927,7 @@ void p2_menu_draw() {  // looks like the one of the MW3 mod
     if (i == M_ASSIST) snprintf(v, sizeof v, "%s", p.assist ? "ON" : "OFF");
     if (v[0]) ui_text(v, x + w - 50 * k, y, 0.38f * k, sel ? white : grey);
   }
-  const bool ps = p.slot == 4;
+  const bool ps = p.slot >= 4;
   char h[80];
   snprintf(h, sizeof h, g_p2Menu.confirm ? "%s YES    %s NO" : "%s SELECT    %s BACK", button_mark("A", ps), button_mark("B", ps));
   ui_text(h, x, H - 32 * k, 0.28f * k, hint);
@@ -2732,12 +2935,63 @@ void p2_menu_draw() {  // looks like the one of the MW3 mod
 }
 void end_hint_draw() {  // under the end screen, which names no buttons
   if (!g_split || !*end_popup() || !game_menu_input() || (!g_pads[0].on && !g_pads[1].on)) return;
-  const bool ps = (g_pads[0].on ? g_pads[0] : g_pads[1]).slot == 4;
+  const bool ps = (g_pads[0].on ? g_pads[0] : g_pads[1]).slot >= 4;
   const float k = at<int>(0x140548c00) / 720.f, white[4] = {1, 1, 1, 0.9f};
   char h[96];
   snprintf(h, sizeof h, "%s %s CHOOSE     %s SELECT", button_mark("D-PAD LEFT", ps), button_mark("D-PAD RIGHT", ps), button_mark("A", ps));
   const float size = 0.36f * k;
   ui_text(h, (at<int>(0x140548bfc) - ui_width(h, size)) / 2, 640 * k, size, white);
+}
+// The end screen has player 1's numbers only: those of player 2 are for the screen of a second computer ("coop_eog_summary2"). Missions with
+// numbers of their own (time and gates of a race, points, hits) leave them in settings, title and value of up to six lines; here they
+// go under the end screen. The others show the partner's kills themselves.
+const char* setting_text(const char* name) {
+  const uintptr_t d = reinterpret_cast<uintptr_t (*)(const char*)>(va(0x14026bdf0))(name);
+  const char* s = d && mem<uint8_t>(d, 0xc) == 7 ? mem<const char*>(d, 0x10) : nullptr;  // 7: a text
+  return s ? s : "";
+}
+const char* game_text(const char* s) {  // "@NAME" in the game's language
+  if (*s != '@') return s;
+  const char* t = reinterpret_cast<const char* (*)(const char*)>(va(0x1402420b0))(s + 1);
+  return t ? t : "";
+}
+bool end_screen_up();
+void end_p2_draw() {
+  if (!g_split || !end_screen_up() || strcmp(setting_text("ui_eog_custom"), "1")) return;
+  char part[8][160];
+  int n = 0;
+  snprintf(part[n++], sizeof part[0], "PLAYER 2");
+  if (const char* won = game_text(setting_text("ui_eog_success_heading_player2")); *won) snprintf(part[n++], sizeof part[0], "%s", won);
+  for (int row = 1; row <= 6; row++) {
+    char name[40];
+    auto cell = [&](int column, int player) {
+      snprintf(name, sizeof name, "ui_eog_r%dc%d_player%d", row, column, player);
+      return setting_text(name);
+    };
+    const char *title = cell(1, 2), *value = cell(2, 2);
+    if (!*title || !*value || strstr(title, "_OTHER") || strstr(title, "_PARTNER")) continue;  // partner: player 1, whose numbers are above
+    if ((strstr(title, "TIME") || strstr(title, "DIFFICULTY") || strstr(title, "CIVS_KILLED")) && !strcmp(value, cell(2, 1))) continue;  // the same for both
+    snprintf(part[n++], sizeof part[0], "%s: %s", game_text(title), game_text(value));
+  }
+  if (n < 2) return;
+  const float W = float(at<int>(0x140548bfc)), k = at<int>(0x140548c00) / 720.f, size = 0.32f * k, gap = 28 * k;
+  const float white[4] = {1, 1, 1, 0.95f}, back[4] = {0, 0, 0, 0.6f};
+  float wide[8], total[8] = {};
+  int line[8], lines = 1;
+  for (int i = 0; i < n; i++) {
+    wide[i] = ui_width(part[i], size);
+    float& t = total[lines - 1];
+    if (t > 0 && t + gap + wide[i] > W * 0.92f) total[lines++] = wide[i];
+    else t += (t > 0 ? gap : 0) + wide[i];
+    line[i] = lines - 1;
+  }
+  const float y0 = 614 * k - (lines - 1) * 23 * k;  // the last line stays above the hint about the buttons
+  for (int l = 0, i = 0; l < lines; l++) {
+    const float y = y0 + l * 23 * k;
+    float x = (W - total[l]) / 2;
+    ui_rect(x - 12 * k, y - 18 * k, total[l] + 24 * k, 23 * k, back);
+    for (; i < n && line[i] == l; i++) ui_text(part[i], x, y, size, white), x += wide[i] + gap;
+  }
 }
 void settings_draw() {  // over the pause menu, at the bottom of the screen
   if (!settings_up()) return;
@@ -2745,7 +2999,7 @@ void settings_draw() {  // over the pause menu, at the bottom of the screen
   ui_rect(30 * k, 636 * k, 860 * k, 62 * k, back);
   for (int i = 0; i < 2; i++) {
     const Pad& p = g_pads[i];
-    const bool ps = p.slot == 4;
+    const bool ps = p.slot >= 4;
     char s[200];
     if (p.on)
       snprintf(s, sizeof s, "PLAYER %d:  %s %s look speed %d    %s aim assist %s    %s invert %s    %s %s view %d", i + 1, button_mark("LB", ps), button_mark("RB", ps), p.sens, button_mark("Y", ps),
@@ -2754,6 +3008,19 @@ void settings_draw() {  // over the pause menu, at the bottom of the screen
     else
       snprintf(s, sizeof s, "PLAYER %d:  no controller", i + 1);
     ui_text(s, 44 * k, (660 + 27 * i) * k, 0.36f * k, white);
+  }
+}
+
+void fov_bar_draw() {  // in each half, instead of the pause menu
+  const float W = float(at<int>(0x140548bfc)), H = float(at<int>(0x140548c00)), k = H / 720.f, size = 0.4f * k;
+  const float white[4] = {1, 1, 1, 0.95f}, back[4] = {0, 0, 0, 0.55f};
+  for (int i = 0; i < 2; i++) {
+    if (!g_pads[i].on) continue;
+    char s[120];
+    snprintf(s, sizeof s, "PLAYER %d:  %s %s  FIELD OF VIEW %d", i + 1, button_mark("LT", g_pads[i].slot >= 4), button_mark("RT", g_pads[i].slot >= 4), g_pads[i].fov);
+    const float w = ui_width(s, size), y = H / 2 * float(i + 1) - 24 * k;
+    ui_rect((W - w) / 2 - 14 * k, y - 25 * k, w + 28 * k, 36 * k, back);
+    ui_text(s, (W - w) / 2, y, size, white);
   }
 }
 
@@ -2767,16 +3034,17 @@ const char* button_of(const char* binding, bool ps) {
       {"+speed", "L2", "LT"}, {"+toggleads", "L2", "LT"}, {"+throw", "L2", "LT"}, {"+melee_breath", "L3", "LS"}, {"+melee", "R3", "RS"},
       {"+breath", "L3", "LS"}, {"+holdbreath", "L3", "LS"}, {"+sprint", "L3", "LS"}, {"+actionslot 1", "D-PAD UP", "D-PAD UP"},
       {"+actionslot 2", "D-PAD DOWN", "D-PAD DOWN"}, {"+actionslot 3", "D-PAD LEFT", "D-PAD LEFT"}, {"+actionslot 4", "D-PAD RIGHT", "D-PAD RIGHT"},
-      {"+nightvision", "D-PAD UP", "D-PAD UP"}, {"+scores", "CREATE", "BACK"}};
+      {"+nightvision", "D-PAD UP", "D-PAD UP"}, {"+scores", "CREATE", "BACK"},
+      {"+forward", "LEFT STICK UP", "LEFT STICK UP"}, {"+back", "LEFT STICK DOWN", "LEFT STICK DOWN"}};
   for (const auto& n : names)
     if (!strncmp(binding, n.start, strlen(n.start))) return ps ? n.ps : n.xbox;
   return nullptr;
 }
 int hook_key_text(int lc, const char* binding, char* out, int size) {  // calls of 0x14025b980
   const Pad& pad = g_pads[g_inP2 ? 1 : 0];
-  const char* name = binding && out && size > 0 && (pad.on || g_inP2) ? button_of(binding, pad.slot == 4) : nullptr;
+  const char* name = binding && out && size > 0 && (pad.on || g_inP2) ? button_of(binding, pad.slot >= 4) : nullptr;
   if (!name) return reinterpret_cast<int (*)(int, const char*, char*, int)>(va(0x14025b980))(lc, binding, out, size);
-  snprintf(out, size_t(size), "%s", button_mark(name, pad.slot == 4));
+  snprintf(out, size_t(size), "%s", button_mark(name, pad.slot >= 4));
   return 1;
 }
 // With a controller a tap reloads; holding revives, uses something or takes a gun from the ground, as on the consoles. On PC the hold time is 0.
@@ -2784,6 +3052,7 @@ void hook_use(uintptr_t ent) {  // 0x14015c52d, server part
   auto use = reinterpret_cast<void (*)(uintptr_t)>(va(0x1401abe10));
   const uintptr_t player = (ent - va(kGentities)) / 0x2a0, dvar = at<uintptr_t>(0x140d9c050), client = mem<uintptr_t>(ent, 0x108);
   if (player > 1 || !dvar || !client || !g_pads[player].on) return use(ent);
+  if (online_coop()) return use(ent);  // both computers work out the match from the players' commands: another hold time here, and they part
   int target = int(mem<uint16_t>(client, 0xae04)) - 1;  // what the button is being held for; on the first press still nothing:
   if (target < 0) target = mem<int>(client, 0x1a8);     // then what the hint is about, or it would be taken at once
   // Everything but a grenade (3): beside a downed partner a tap could only revive, never reload.
@@ -2804,7 +3073,7 @@ void hook_use(uintptr_t ent) {  // 0x14015c52d, server part
 }
 const char* hook_pickup_text(const char* key) {  // calls of 0x14024ead0 in the prompt
   const char* s = reinterpret_cast<const char* (*)(const char*)>(va(0x14024ead0))(key);
-  if (!s || !g_pads[g_inP2 ? 1 : 0].on || (strcmp(key, "PLATFORM_PICKUPNEWWEAPON") && strcmp(key, "PLATFORM_SWAPWEAPONS")) || _strnicmp(s, "press", 5) || (s[5] != ' ' && s[5] != '^')) return s;  // "Press^3 &&1 ^7to swap for"
+  if (!s || online_coop() || !g_pads[g_inP2 ? 1 : 0].on || (strcmp(key, "PLATFORM_PICKUPNEWWEAPON") && strcmp(key, "PLATFORM_SWAPWEAPONS")) || _strnicmp(s, "press", 5) || (s[5] != ' ' && s[5] != '^')) return s;  // "Press^3 &&1 ^7to swap for"
   static char out[512];
   snprintf(out, sizeof out, "%s%s", s[1] == 'R' ? "HOLD" : "Hold", s + 5);
   return out;
@@ -2812,16 +3081,77 @@ const char* hook_pickup_text(const char* key) {  // calls of 0x14024ead0 in the 
 // Keys written as [{+actionslot 4}] in the texts of the missions (0x14025bd10).
 void hook_key_in_text(int lc, const char* binding, char* out, int size) {  // 0x14025bdce
   const Pad& pad = g_pads[g_inP2 ? 1 : 0];
-  const char* name = binding && out && size > 0 && (pad.on || g_inP2) ? button_of(binding, pad.slot == 4) : nullptr;
+  const char* name = binding && out && size > 0 && (pad.on || g_inP2) ? button_of(binding, pad.slot >= 4) : nullptr;
   if (!name) return reinterpret_cast<void (*)(int, const char*, char*, int)>(va(0x14025a910))(lc, binding, out, size);
-  snprintf(out, size_t(size), "%s", button_mark(name, pad.slot == 4));
+  snprintf(out, size_t(size), "%s", button_mark(name, pad.slot >= 4));
 }
 #ifdef MW2SS_TEST
 // "!sounds N": the next N sounds that begin, and loops stopped because nobody asked for them any more.
 int g_sounds = 0;
+// "!popping SECONDS": which sounds began again and again in that time, and what ended them. A loop goes on without beginning anew, so one
+// that begins five times within a second is the fault. Others are listed when they were cut off as often: shots do that, too.
+struct Popping {
+  char name[48];
+  int ent, starts, lower, cuts[3];  // cuts: not asked for, by another sound of the same entity and channel, no free voice
+  int shortCuts, five;              // cut within 200 ms; shortest time for five starts
+  DWORD last[5];
+  bool loop;
+} g_pop[256];
+int g_popN = 0, g_popUpdates = 0;
+DWORD g_popFrom = 0, g_popUntil = 0;
+Popping* popping_of(uintptr_t alias, int ent) {
+  const char* name = alias ? mem<const char*>(alias, 0) : nullptr;
+  if (!g_popUntil || !name) return nullptr;
+  for (int i = 0; i < g_popN; i++)
+    if (g_pop[i].ent == ent && !strncmp(g_pop[i].name, name, sizeof g_pop[i].name - 1)) return &g_pop[i];
+  if (g_popN == 256) return nullptr;
+  Popping& p = g_pop[g_popN++];
+  p = Popping{};
+  snprintf(p.name, sizeof p.name, "%s", name);
+  p.ent = ent, p.loop = mem<uint8_t>(alias, 0x50) & 1, p.five = 1 << 30;
+  return &p;
+}
+void popping_begins(uintptr_t alias, int ent) {
+  Popping* p = popping_of(alias, ent);
+  if (!p) return;
+  const DWORD now = GetTickCount();
+  if (p->starts >= 4 && int(now - p->last[(p->starts + 1) % 5]) < p->five) p->five = int(now - p->last[(p->starts + 1) % 5]);
+  p->last[p->starts++ % 5] = now;
+  p->lower += g_inP2;
+}
+void popping_cut(int channel, int why) {
+  Popping* p = popping_of(at<uintptr_t>(0x141a2a588 + uintptr_t(channel) * 0xd0), at<int>(0x141a2a504 + uintptr_t(channel) * 0xd0));
+  if (!p) return;
+  p->cuts[why]++;
+  if (p->starts && GetTickCount() - p->last[(p->starts - 1) % 5] < 200) p->shortCuts++;
+}
+void popping_start(int seconds) {
+  g_popN = g_popPictures = g_popUpdates = 0;
+  g_popFrom = GetTickCount();
+  g_popUntil = seconds > 0 ? (g_popFrom + seconds * 1000) | 1 : 0;
+}
+void popping_updated() {  // the sounds are about to be updated
+  g_popUpdates++;
+  if (!g_popUntil || int(GetTickCount() - g_popUntil) < 0) return;
+  int starts = 0, loops = 0, faults = 0, shown = 0;
+  for (int i = 0; i < g_popN; i++) {
+    const Popping& p = g_pop[i];
+    starts += p.starts;
+    if (p.loop) loops += p.starts;
+    const bool fast = p.five <= 1000, fault = p.loop && fast;
+    faults += fault;
+    if ((fault || (fast && p.shortCuts >= 5)) && shown++ < 20)
+      logf("popping: %s %s%s, entity %d: %d starts (%d in the lower half), five within %d ms; cut: %d not asked for, %d same entity, %d no voice; %d of them within 200 ms", fault ? "FAULT" : "look at",
+           p.name, p.loop ? " (loop)" : "", p.ent, p.starts, p.lower, p.five, p.cuts[0], p.cuts[1], p.cuts[2], p.shortCuts);
+  }
+  logf("popping: %d ms, %d pictures, %d updates of the sounds, %d sounds began, %d of them loops, %d kinds%s: %d FAULTS", int(GetTickCount() - g_popFrom), g_popPictures, g_popUpdates, starts, loops, g_popN,
+       g_popN == 256 ? " (list full)" : "", faults);
+  g_popUntil = 0;
+}
 uint32_t hook_sound_start(uintptr_t alias, uintptr_t alias2, float mix, float volume, float pitch, uint32_t ent, float* place, uint32_t* handle, uint32_t from, char main, float rate, uint32_t how, int depth) {
   const uint32_t r = reinterpret_cast<uint32_t (*)(uintptr_t, uintptr_t, float, float, float, uint32_t, float*, uint32_t*, uint32_t, char, float, uint32_t, int)>(va(0x14023a9b0))(
       alias, alias2, mix, volume, pitch, ent, place, handle, from, main, rate, how, depth);
+  if (alias && r != 0 && r != 0xffffffffu) popping_begins(alias, int(ent));
   if (g_sounds > 0 && alias && r != 0 && r != 0xffffffffu) {  // 0: a loop that goes on
     g_sounds--;
     logf("sound %s%s, entity %d, %s half, handle %x", mem<const char*>(alias, 0), mem<uint8_t>(alias, 0x50) & 1 ? " (loop)" : "", int(ent), g_inP2 ? "lower" : "upper", r);
@@ -2836,11 +3166,17 @@ void loop_stopped(int channel) {
 }
 void hook_loop_stop(int channel) {
   loop_stopped(channel);
+  popping_cut(channel, 0);
   reinterpret_cast<void (*)(int)>(va(0x1402ad1a0))(channel);
 }
 void hook_stream_stop(int channel) {  // 0x14023f5c1
   loop_stopped(channel);
+  popping_cut(channel, 0);
   reinterpret_cast<void (*)(int)>(va(0x1402ad1b0))(channel);
+}
+template <uintptr_t kFn, int kWhy> void hook_sound_cut(int channel) {
+  popping_cut(channel, kWhy);
+  reinterpret_cast<void (*)(int)>(va(kFn))(channel);
 }
 #endif
 // Thermal pictures and stuns mix the last picture into the new one. On PC the game can only keep and draw the whole screen from its top
@@ -2878,6 +3214,8 @@ bool install_player2() {
   put(0x1400bcb71, 0x14009d8b0, hook_entity_anims);
   put(0x1400bd130, 0x14023db90, hook_listener);
   put(0x1400bcbdc, 0x1400b7a20, hook_shellshock);
+  put(0x1400b7f61, 0x14023a060, hook_ringing);
+  put(0x1400b7fd5, 0x14023a880, hook_ringing_end);
   for (const uintptr_t s : {0x1400bc7a2ull, 0x1400bc909ull, 0x1402804b1ull}) put(s, 0x1400ca760, hook_view_to_command);
   for (const uintptr_t s : {0x1400c39e0ull, 0x1400c357bull, 0x1400c4243ull}) put(s, 0x1400a1990, hook_gun_effect);
   for (const uintptr_t s : {0x1400ac4efull, 0x1400ac551ull, 0x1400ac586ull, 0x1400ac5d6ull, 0x1400accf1ull, 0x1400acd11ull, 0x1400acd31ull,
@@ -2894,6 +3232,10 @@ bool install_player2() {
   for (const uintptr_t s : {0x14023a0f5ull, 0x14023a1beull, 0x14023a286ull, 0x14023a316ull, 0x14023a5aeull, 0x14023a765ull, 0x14023a8d6ull, 0x14023a936ull, 0x14023a99aull}) put(s, 0x14023a9b0, hook_sound_start);
   for (const uintptr_t s : {0x14023f521ull, 0x14023f571ull}) put(s, 0x1402ad1a0, hook_loop_stop);
   put(0x14023f5c1, 0x1402ad1b0, hook_stream_stop);
+  for (const uintptr_t s : {0x14023ac2bull, 0x14023acbaull}) put(s, 0x1402ad1a0, hook_sound_cut<0x1402ad1a0, 1>);
+  put(0x14023ac77, 0x1402ad1b0, hook_sound_cut<0x1402ad1b0, 1>);
+  for (const uintptr_t s : {0x14023877eull, 0x140238812ull}) put(s, 0x1402ad1a0, hook_sound_cut<0x1402ad1a0, 2>);
+  for (const uintptr_t s : {0x14023de77ull, 0x14023df17ull}) put(s, 0x1402ad1b0, hook_sound_cut<0x1402ad1b0, 2>);
 #endif
   for (const uintptr_t s : {0x1401ee9fcull, 0x1401ef388ull, 0x14022d184ull, 0x14022e9f0ull, 0x1402331aeull, 0x140233232ull, 0x14023339aull, 0x140233576ull,
                             0x1402343aeull, 0x14026e58full})
@@ -2904,6 +3246,7 @@ bool install_player2() {
   put(0x1400af7fd, 0x14008ba40, hook_dpad);
   for (const uintptr_t s : {0x1400af864ull}) put(s, 0x14008b5a0, hook_dpad_slot);
   for (const uintptr_t s : {0x1400bcc5aull}) put(s, 0x140233de0, hook_server_ahead);
+  put(0x1400bcc65, 0x1400d5130, hook_card_wait);
   put(0x14017c6c7ull, 0x14019e570, hook_event);
 #ifdef MW2SS_TEST
   for (const uintptr_t s : {0x1400b5eccull}) put(s, 0x1400c97e0, hook_order_run);
@@ -3124,6 +3467,7 @@ void tell_limits() {  // "!limits": what the renderer has left out since the las
   }
 }
 #endif
+constexpr uintptr_t kProfile = 0x1405df550, kGuestProfile = 0x1405deb80;  // player 1's and the guest's, 0x9a0 bytes of the same form
 bool local_start(const char* map, int skill, bool roleP2) {
   if (at<int>(0x140533cb8) >= 3) return logf("start refused: already in a match"), false;
   auto setup = reinterpret_cast<void (*)(int, void*, NetAdr*, int, void*, int, void*, int)>(va(0x140203190));
@@ -3138,6 +3482,9 @@ bool local_start(const char* map, int skill, bool roleP2) {
   at<int>(0x141919314) = 2;       // players
   at<uint8_t>(0x141905302) = 1;   // this is the host
   at<uint8_t>(0x14052fb5c) = 1;   // co-op
+  // The scripts ask each player's profile: stars (time to beat), how often "take cover" is still to be shown. A guest sends theirs when they
+  // join; empty, player 2 was never told to take cover. A copy: what the mission writes into it is never saved.
+  memcpy(&at<uint8_t>(kGuestProfile), &at<uint8_t>(kProfile), 0x9a0);
   setBool("solo_play", false);
   reinterpret_cast<void (*)(void*, bool)>(va(0x14026d800))(at<void*>(0x141905308), true);  // "coop"
   setBool("specialops", true);
@@ -3155,13 +3502,14 @@ bool local_start(const char* map, int skill, bool roleP2) {
   return true;
 }
 void local_stop() {  // back at the menus
-  g_local = g_p2Wanted = false;
+  g_local = g_p2Wanted = g_split = false;
   g_views = 1;
   at<int>(0x140543200) = 0;
   at<int>(0x141919314) = at<int>(0x1403c3eb0) = 1;
   at<uint8_t>(0x141905302) = at<uint8_t>(0x14052fb5c) = 0;
   reinterpret_cast<void (*)(void*, bool)>(va(0x14026d800))(at<void*>(0x141905308), false);
   at<uint8_t>(0x14192d7e3) = at<uint8_t>(0x14192d8f4) = 0;  // no longer waiting for a guest
+  memset(&at<uint8_t>(kGuestProfile), 0, 0x9a0);
   reinterpret_cast<void (*)(const char*, bool)>(va(0x14026d850))("solo_play", true);  // else the game opens the menu for two computers
   p2_new_round();
   if (g_shareLight) share_light(false);
@@ -3363,7 +3711,7 @@ void add_split_button(uintptr_t menu) {
   logf("split screen button added (%d items)", count + 1);
 }
 
-bool lobby_page() { return g_lobby.on && !g_local && at<int>(0x140533cb8) <= 1 && !strncmp(menu_name(top_menu()), "popmenu_specops_", 16); }
+bool lobby_page() { return g_lobby.on && !g_local && !online_coop() && at<int>(0x140533cb8) <= 1 && !strncmp(menu_name(top_menu()), "popmenu_specops_", 16); }
 const LobbyMission* lobby_focus() {  // the entries of the list bear the names of the maps, some with "_gray"
   const char* n = menu_focus(top_menu());
   for (const LobbyMission& m : kMissions)
@@ -3398,6 +3746,9 @@ bool lobby_catches(int key, int down) {  // player 1's keys at the menus; true: 
     RECT r;
     const HWND w = GetForegroundWindow();
     press = GetCursorPos(&p) && ScreenToClient(w, &p) && GetClientRect(w, &r) && p.x * 100 < r.right * 40;
+    // On narrow screens (16:10, 4:3) the buttons reach further: SOLO PLAY pressed there still led to split screen. As the game does it (0x1402578d0).
+    if (const uintptr_t item = top ? menu_item(top, mem<int>(top, 0xc4)) : 0; item && !press)
+      press = reinterpret_cast<int (*)(int, uintptr_t, float, float)>(va(0x14025ab90))(0, item + 8, at<float>(kUi + 0x10), at<float>(kUi + 0x14)) != 0;
   }
   if (!strcmp(menu_name(top), "main_specops") && down && press) {
     const char* n = menu_focus(top);
@@ -3519,6 +3870,12 @@ void lobby_frame() {  // once per picture, before the controllers are read
     if (two && g_p1Keyboard) g_pads[0].slot = -1;
     pads_assign();
   }
+  // The list of the groups listens to player 1 only. Is their controller gone, the one left takes over there, or nobody could go on or back.
+  if (two && !page && !g_p1Keyboard && g_pads[0].slot < 0 && g_pads[1].slot >= 0 && !g_pads[1].now.buttons) {
+    g_pads[0].slot = g_pads[1].slot;
+    g_pads[1].slot = -1;
+    logf("the only controller left is player 1's now");
+  }
   if (!page) return;
   const Pad& p2 = g_pads[1];
   if (p2.on && (p2.pressed & X_B)) {
@@ -3586,12 +3943,12 @@ void lobby_draw() {  // on the right, below the picture of the mission
   }
   for (int p = 0; p < 2; p++) {
     const Pad& pad = g_pads[p];
-    const bool here = p == 0 || pad.on, ps = pad.slot == 4;
+    const bool here = p == 0 || pad.on, ps = pad.slot >= 4;
     box(x0, y, w0, 40, card);
     box(x0, y, 4, 40, l.ready[p] ? green : here ? bar : red);
     snprintf(s, sizeof s, "PLAYER %d", p + 1);
     text(s, x0 + 14, y + 18, 0.4f, white);
-    const char* device = !here ? "Connect a controller" : !pad.on ? "Keyboard and mouse" : ps ? (g_hid.name[0] ? g_hid.name : "PlayStation controller") : "Xbox controller";
+    const char* device = !here ? "Connect a controller" : !pad.on ? "Keyboard and mouse" : ps ? g_hid[pad.slot - 4].name : "Xbox controller";
     text(device, x0 + 14, y + 35, 0.31f, here ? grey : red);
     if (l.ready[p]) right("READY", x0 + w0 - 12, y + 27, 0.46f, green);
     else if (p == 0 || (here && !l.chosen)) right(l.chosen ? "Not ready" : p == 0 ? "Choosing a mission" : "Waiting", x0 + w0 - 12, y + 27, 0.36f, grey);
@@ -3673,6 +4030,8 @@ void run_line(char* line) {
   } else if (!strncmp(line, "!only ", 6)) {  // "!only 2": a single controller is player 2's, "!only 1": player 1's
     g_p1Keyboard = atoi(line + 6) == 2;
     g_pads[0].slot = g_pads[1].slot = -1;
+  } else if (!strncmp(line, "!popping ", 9)) {
+    popping_start(atoi(line + 9));
   } else if (!strncmp(line, "!sounds ", 8)) {
     g_sounds = atoi(line + 8);
   } else if (!strncmp(line, "!shots ", 7)) {
@@ -3705,6 +4064,8 @@ void run_line(char* line) {
     g_killAll = atoi(line + 9) == 1 ? 1 : 2;
   } else if (!strncmp(line, "!god ", 5)) {
     g_god = atoi(line + 5);
+  } else if (!strncmp(line, "!speed ", 7)) {
+    g_speed.on = atoi(line + 7) != 0;
   } else if (!strncmp(line, "!try ", 5)) {
     g_try = atoi(line + 5);
   } else if (!strncmp(line, "!key ", 5)) {  // !key 13: a key for the menus
@@ -3734,8 +4095,12 @@ void run_line(char* line) {
 }
 #endif
 void hook_frame() {  // 0x1400d5b5f: once per frame, before it is drawn
+#ifdef MW2SS_TEST
+  tell_speed();
+#endif
   p2_put_back();
-  g_halves = false;  // an error jumps out of the picture
+  if (g_fovSet) *g_fovSet = 65, g_fovSet = nullptr;  // an error jumps out of the picture
+  g_halves = false;
   g_pass = 0;
   end_screen_frame();
   static DWORD last = 0;
@@ -3810,7 +4175,7 @@ DWORD WINAPI init(void*) {
   logf("mw2ss loaded, base %llx", (unsigned long long)g_base);
   AddVectoredExceptionHandler(1, crash_handler);
   settings_load();
-  InitializeCriticalSection(&g_hid.lock);  // the game goes on meanwhile: before any hook that uses them
+  for (HidPad& pad : g_hid) InitializeCriticalSection(&pad.lock);  // the game goes on meanwhile: before any hook that uses them
   InitializeCriticalSection(&g_p2.lock);
   InitializeCriticalSection(&g_roles);
   g_stubs = alloc_near(g_base, 0x1000);
