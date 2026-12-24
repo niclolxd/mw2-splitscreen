@@ -28,6 +28,8 @@ not know the program (it is not signed). There is also a zip to copy by hand. On
 This repository holds only original code and notes. It contains no game files: you need your own copy of Modern Warfare 2 on
 Steam.
 
+The mod stands on its own feet: [docs/PRINCIPLES.md](docs/PRINCIPLES.md).
+
 ## Bug reports
 
 Please use the form under [Issues](https://github.com/niclolxd/mw2-splitscreen/issues/new/choose) and add the file `mw2ss.log` from the game folder.
