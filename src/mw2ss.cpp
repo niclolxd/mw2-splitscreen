@@ -4192,6 +4192,8 @@ void lobby_frame() {  // once per picture, before the controllers are read
     const int slot = g_pads[0].slot;
     g_pads[0].slot = g_pads[1].slot, g_pads[1].slot = slot;
     pad_forget(g_pads[0]), pad_forget(g_pads[1]);
+    // The button still down is the other player's now and counted as pressed anew: held, it swapped them in every picture. Everything has to be let go first.
+    g_pads[0].held = g_pads[1].held = 0xFFFF;
     l.ready[0] = l.ready[1] = false;
     logf("the controllers are swapped: player 1 has slot %d, player 2 %d", g_pads[0].slot, g_pads[1].slot);
     return;
