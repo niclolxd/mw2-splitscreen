@@ -144,13 +144,20 @@ constexpr int g_try = 0;
 bool g_local = false;  // a match with player 2 on this computer
 
 int g_pass = 0;  // which half is being built and drawn: 0 player 1's, 1 player 2's
-// Where player 1's half is: 0 top, 1 bottom, 2 left, 3 right. Player 2 has the other one.
+// Where player 1's half is: 0 top, 1 bottom, 2 left, 3 right; 4 and 5: classic, the console's own two pictures, set off against each other, with player 1 above or below.
+// Player 2 has the other one.
 int g_place = 0;
-bool side_by_side() { return g_place >= 2; }
+constexpr int kPlaces = 6;
+bool side_by_side() { return g_place == 2 || g_place == 3; }
+bool classic() { return g_place >= 4; }
 struct Half { int x, y, w, h; };
 Half half_of(int pass, int w, int h) {
   const bool second = pass != (g_place & 1);  // the lower or the right one
   if (side_by_side()) return {second ? w / 2 : 0, 0, w / 2, h};
+  if (classic()) {  // measured in a video of the console: each 80 % of the width, 18 of 1080 lines between them, the upper one at the left edge, the lower one at the right
+    const int cw = w * 4 / 5 & ~1, ch = (h - h / 60) / 2 & ~1;
+    return {second ? w - cw : 0, second ? h - ch : 0, cw, ch};
+  }
   return {0, second ? h / 2 : 0, w, h / 2};
 }
 Half half_on_screen(int pass) { return half_of(pass, at<int>(0x140548bfc), at<int>(0x140548c00)); }
@@ -2161,6 +2168,18 @@ bool menu_darkens(uintptr_t menu) {
   const char* name = menu ? mem<const char*>(menu, 0) : nullptr;
   return name && (strstr(name, "paus") || strstr(name, "blur") || strstr(name, "objective") || strstr(name, "overhead"));
 }
+// Classic: the map stands outside the picture, in the black corner beside it, where a half cannot draw. So each half has its map drawn in the layout of the corner, the orders
+// (0x14458fab0: list, bytes used, .., the last one) are taken out of the list again, and come back once the whole screen is drawn.
+bool g_mapOnly = false, g_mapLeft = false;  // which menus are painted: the map alone, all but the map
+bool is_map(uintptr_t menu) {
+  const char* const name = menu ? mem<const char*>(menu, 0) : nullptr;
+  return name && strstr(name, "minimap");  // "compassv2" is the arc above the ammo
+}
+struct MapOrders {
+  uint8_t bytes[0x6000];
+  size_t used;
+  float larger, dx, dy;  // how the layout is changed for it; found out from where the map then stands
+} g_mapOrders[2];
 int paint_hud_menus(bool open, bool clear = false) {  // only the open menus, or all but them; returns how many were left out
   static uintptr_t was[640];
   uintptr_t* list = &at<uintptr_t>(kHudMenus + 0x38);
@@ -2173,16 +2192,78 @@ int paint_hud_menus(bool open, bool clear = false) {  // only the open menus, or
     return 0;
   }
   memcpy(was, list, size_t(n) * 8);
-  int k = 0;
+  int k = 0, maps = 0;  // the map set aside does not count as left out: that means a pause
   for (int i = 0; i < n; i++)
-    if (menu_over_both(was[i]) == open && !(clear && menu_darkens(was[i]))) list[k++] = was[i];
+    if (menu_over_both(was[i]) == open && !(clear && menu_darkens(was[i])) && !(g_mapOnly && !is_map(was[i])) && !(g_mapLeft && is_map(was[i]))) list[k++] = was[i];
+    else if (g_mapLeft && is_map(was[i])) maps++;
   count = k;
   if (open) stack = 0;  // the HUD's own open ones belong to the halves
   if (!open || k) paint(va(kHudMenus));
   memcpy(list, was, size_t(n) * 8);
   count = n;
   stack = stackWas;
-  return n - k;
+  return n - k - maps;
+}
+void map_take() {  // in a half: its map, into g_mapOrders
+  uint64_t* const l = at<uint64_t*>(0x14458fab0);
+  MapOrders& o = g_mapOrders[g_pass & 1];
+  const uint64_t from = l[1], last = l[3];
+  const int W = at<int>(0x140548bfc), H = at<int>(0x140548c00);
+  const Half mine = half_of(g_pass, W, H);
+  const float seen = float(H) * 228 / 1080, side = seen / 0.828f, rim = (side - seen) / 2, gap = float(H) / 540;  // measured as well: beside the upper picture at its lower edge, beside the lower one at its upper edge; around the map its picture is empty
+  const bool upper = mine.y == 0;
+  const float wantX = (upper ? float(mine.w) + gap : float(mine.x) - gap - seen) - rim - float(H) / 270, wantY = (upper ? float(mine.h) - seen : float(mine.y)) - rim + float(H) * 11 / 1080;  // its rim is not even
+  float* const place = &at<float>(0x1405e0c60);
+  float was[0x1c];
+  memcpy(was, place, sizeof was);
+  if (!(o.larger > 0.1f && o.larger < 20)) o.larger = 1.8f, o.dx = o.dy = 0;
+  for (const int i : {0, 1}) place[i] *= o.larger;
+  for (const int i : {4, 5, 0xa, 0xb, 0xc, 0xd, 0x12, 0x13, 0x14, 0x15}) place[i] /= o.larger;
+  for (const int i : {0xe, 0x10, 0x16, 0x18}) place[i] += o.dx, place[i + 1] += o.dy;
+  for (const int i : {0xa, 0xc, 0x12, 0x14}) place[i] += o.dx / place[0], place[i + 1] += o.dy / place[1];
+  g_mapOnly = true;
+  paint_hud_menus(false);
+  g_mapOnly = false;
+  memcpy(place, was, sizeof was);
+  const uint64_t n = l[1] - from;
+  o.used = n <= sizeof o.bytes ? size_t(n) : 0;
+  memcpy(o.bytes, reinterpret_cast<void*>(l[0] + from), o.used);
+  l[1] = from, l[3] = last;
+  const float* map = nullptr;  // the largest square
+  for (size_t p = 0; p + 56 <= o.used;) {
+    const uint32_t head = *reinterpret_cast<const uint32_t*>(o.bytes + p);
+    const float* const f = reinterpret_cast<const float*>(o.bytes + p);
+    if ((head & 0xffff) == 8 && fabsf(f[6] - f[7]) < 1 && (!map || f[6] > map[6])) map = f;
+    if (!(head >> 16)) break;
+    p += head >> 16;
+  }
+  if (!map || map[6] < 1) return void(o.used = 0);
+  const float offX = wantX - map[4], offY = wantY - map[5], size = side / map[6];
+  const bool right = fabsf(offX) < 1 && fabsf(offY) < 1 && fabsf(size - 1) < 0.01f;
+  if (!right) o.larger *= size, o.dx += offX, o.dy += offY;
+#ifdef MW2SS_TEST
+  static int told = 0;
+  if (o.used && told < 12) {
+    told++;
+    logf("map of player %d: at %.1f %.1f, %.1f; wanted %.1f %.1f, %.1f; right %d", g_pass + 1, map[4], map[5], map[6], wantX, wantY, side, right);
+    for (size_t p = 0; told < 3 && p < o.used;) {
+      const uint8_t* c = o.bytes + p;
+      const auto f = reinterpret_cast<const float*>(c);
+      const uint32_t head = *reinterpret_cast<const uint32_t*>(c);
+      logf("map order %x, %d bytes: %.1f %.1f %.1f %.1f | %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f", head & 0xffff, head >> 16, f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10], f[11], f[12]);
+      if (!(head >> 16)) break;
+      p += head >> 16;
+    }
+  }
+#endif
+  if (!right) o.used = 0;  // not in its place yet: in the next picture
+}
+void map_give() {  // once the whole screen is drawn
+  uint64_t* const l = at<uint64_t*>(0x14458fab0);
+  for (MapOrders& o : g_mapOrders) {
+    if (o.used && l[1] + o.used + 0x4000 < at<uint64_t>(0x14458fa68)) memcpy(reinterpret_cast<void*>(l[0] + l[1]), o.bytes, o.used), l[1] += o.used;
+    o.used = 0;
+  }
 }
 bool fov_preview();
 void hook_hud_menus(uintptr_t dc) {  // 0x140094026
@@ -2193,7 +2274,13 @@ void hook_hud_menus(uintptr_t dc) {  // 0x140094026
     return;
   }
   const float blur = at<float>(kHudMenus + 0x34);  // what the open menus blur; both halves read it
+  g_mapLeft = classic();
   if (paint_hud_menus(false)) at<float>(kHudMenus + 0x34) = blur;
+  g_mapLeft = false;
+  if (!classic()) return;
+  const float now = at<float>(kHudMenus + 0x34);  // painting sets it: what the first time said counts, or the blur of the pause menu stayed
+  map_take();
+  at<float>(kHudMenus + 0x34) = now;
 }
 void hook_menu(int lc) {  // 0x1400d590f: would go into the list of the lower half
   if (g_split) g_menuLate = true;
@@ -2204,6 +2291,12 @@ bool fov_preview();
 void fov_bar_draw();
 void draw_said();
 void end_stats_draw();
+void classic_frame() {  // black around the two pictures
+  const float black[4] = {0, 0, 0, 1};
+  const int w = at<int>(0x140548bfc), h = at<int>(0x140548c00);
+  const Half a = half_of(g_place & 1, w, h), b = half_of(!(g_place & 1), w, h);  // the upper, the lower
+  ui_rect(float(a.w), 0, float(w - a.w), float(a.h), black), ui_rect(0, float(b.y), float(b.x), float(b.h), black), ui_rect(0, float(a.h), float(w), float(b.y - a.h), black);
+}
 void hook_after_halves() {  // 0x1400d5934: from here on things are drawn over the whole screen
   reinterpret_cast<void (*)()>(va(0x14000e900))();
   draw_said();
@@ -2211,6 +2304,7 @@ void hook_after_halves() {  // 0x1400d5934: from here on things are drawn over t
     const float line[4] = {0, 0, 0, 1};
     const float w = float(at<int>(0x140548bfc)), h = float(at<int>(0x140548c00));
     if (side_by_side()) ui_rect(w / 2 - 1, 0, 2, h, line);
+    else if (classic()) classic_frame(), map_give();
     else ui_rect(0, h / 2 - 1, w, 2, line);
   }
   if (g_menuLate && fov_preview()) {  // the menu is away for a moment: the players see what they change
@@ -2686,10 +2780,13 @@ void hook_dpad(int lc, float* rect, void* rgba, void* material) {  // 0x1400af7f
 }
 // As on the consoles: a cross, and what each direction brings around it. The PC game has only a row of pictures, for the number keys.
 void hook_dpad_slot(int lc, float* rect, float x, float y, uint64_t slot, uint64_t rgba, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
-  constexpr float kY = -37, kPic = 23, kArm = 10;  // the middle of the cross, from the middle of the bottom edge
+  constexpr float kPic = 23, kArm = 10;  // the middle of the cross, from the middle of the bottom edge
   // on narrow screens (4:3, 5:4) further left: the rounds of the magazine begin 135 units from the right and take up to 160 pixels
   const float* const p = &at<float>(0x1405e0c60);
-  const float kX = fminf(222, (p[0x18] - p[8] / 2 - 160) / p[0] - 135 - kArm - 1 - kPic);
+  // classic: at the right end, inside the arc, as on the console
+  const float inch = float(at<int>(0x140548c00)) / 1080;
+  const float kX = classic() ? (p[8] / 2 - 104 * inch) / p[0] : fminf(222, (p[0x18] - p[8] / 2 - 160) / p[0] - 135 - kArm - 1 - kPic);
+  const float kY = classic() ? -70 * inch / p[1] : -37;
   const int n = int(slot & 3);  // up, down, left, right
   float r[5];
   memcpy(r, rect, sizeof r);
@@ -3064,7 +3161,7 @@ void settings_save() {
   if (!f) return logf("cannot write mw2ss.cfg");
   fputs("# MW2 Split-Screen. Read when the game starts; delete this file for the standard values.\n"
         "# sensitivity 1 to 10, invert and aim_assist 0 or 1, fov 65 to 90, hud_size in percent (50 to 200)\n"
-        "# player1_half: 0 top, 1 bottom, 2 left, 3 right\n", f);
+        "# player1_half: 0 top, 1 bottom, 2 left, 3 right, 4 classic top, 5 classic bottom\n", f);
   for (int p = 0; p < 2; p++)
     fprintf(f, "p%d_sensitivity %d\np%d_invert %d\np%d_aim_assist %d\np%d_fov %d\np%d_rumble %d\n", p + 1, g_pads[p].sens, p + 1, g_pads[p].invert, p + 1, g_pads[p].assist, p + 1,
             g_pads[p].fov, p + 1, g_rumble[p]);
@@ -4024,7 +4121,7 @@ const LobbyMission* lobby_focus() {  // the entries of the list bear the names o
   return nullptr;
 }
 void place_step(int by) {
-  g_place = (g_place + by) & 3;
+  g_place = (g_place + by + kPlaces) % kPlaces;
   settings_save();
 }
 bool lobby_row_used(int row) { return row != LR_ROLE || (g_lobby.chosen && g_lobby.chosen->roles); }
@@ -4289,7 +4386,7 @@ void lobby_draw() {  // on the right, below the picture of the mission
     box(x0, y, w0, 34, head);
     text(s, x0 + (w0 - ui_width(s, 0.42f)) / 2, y + 24, 0.42f, green);
   } else if (l.chosen) {
-    static const char* const skills[] = {"", "REGULAR", "HARDENED", "VETERAN"}, *const places[] = {"TOP", "BOTTOM", "LEFT", "RIGHT"};
+    static const char* const skills[] = {"", "REGULAR", "HARDENED", "VETERAN"}, *const places[] = {"TOP", "BOTTOM", "LEFT", "RIGHT", "CLASSIC, TOP", "CLASSIC, BOTTOM"};
     for (int i = 0; i < LR_COUNT; i++) {
       if (!lobby_row_used(i)) continue;
       const bool on = i == l.row;
@@ -4367,7 +4464,7 @@ void run_line(char* line) {
   } else if (!strncmp(line, "!rumble ", 8)) {
     g_rumbleLog = atoi(line + 8) != 0;
   } else if (!strncmp(line, "!place ", 7)) {  // 0 to 3: where player 1's half is
-    g_place = atoi(line + 7) & 3;
+    g_place = unsigned(atoi(line + 7)) % kPlaces;
   } else if (!strncmp(line, "!hud ", 5)) {
     if (const float f = float(atof(line + 5)); f >= 0.5f && f <= 2.f) g_hudScale = f;
   } else if (!strncmp(line, "!only ", 6)) {  // "!only 2": a single controller is player 2's, "!only 1": player 1's
@@ -4497,7 +4594,7 @@ void settings_load() {
     if ((f = fopen(path, "w"))) {
       fputs("# MW2 Split-Screen. Read when the game starts; delete this file for the standard values.\n"
             "# sensitivity 1 to 10, invert and aim_assist 0 or 1, fov 65 to 90, hud_size in percent (50 to 200)\n"
-        "# player1_half: 0 top, 1 bottom, 2 left, 3 right\n"
+        "# player1_half: 0 top, 1 bottom, 2 left, 3 right, 4 classic top, 5 classic bottom\n"
             "p1_sensitivity 5\np1_invert 0\np1_aim_assist 1\np1_fov 65\np2_sensitivity 5\np2_invert 0\np2_aim_assist 1\np2_fov 65\nhud_size 130\nplayer1_half 0\n", f);
       fclose(f);
     }
@@ -4506,7 +4603,7 @@ void settings_load() {
   while (fgets(line, sizeof line, f)) {
     int v = 0;
     if (line[0] == '#' || sscanf(line, "%31s %d", key, &v) != 2) continue;
-    if (!strcmp(key, "player1_half") && v >= 0 && v <= 3) g_place = v;
+    if (!strcmp(key, "player1_half") && v >= 0 && v < kPlaces) g_place = v;
     if (!strcmp(key, "hud_size") && v >= 50 && v <= 200) g_hudScale = float(v) / 100.f;
     if (key[0] != 'p' || (key[1] != '1' && key[1] != '2') || key[2] != '_') continue;
     Pad& p = g_pads[key[1] - '1'];

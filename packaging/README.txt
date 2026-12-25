@@ -22,7 +22,7 @@ PLAY
 2. In the main menu open Special Ops and choose SPLIT SCREEN, under SOLO PLAY.
 3. Choose a group and a mission. Both players are shown beside the list, with the difficulty and, for two missions, who
    is the gunner in the air.
-   "Player 1's half" is where player 1 plays: top, bottom, left or right. Y (Triangle) swaps the two controllers.
+   "Player 1's half" is where player 1 plays: top, bottom, left, right, or classic as on the consoles. Y (Triangle) swaps the two controllers.
 4. Both players press ready. After a short countdown the mission starts: player 1 on the top half, player 2 on the
    bottom half.
 

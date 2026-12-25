@@ -1,5 +1,11 @@
 # Changes
 
+## v0.3.0 (2026-12-25)
+
+- **Classic layout**, as on the consoles: two pictures set off against each other, the map of each player in the black corner beside their picture, the D-pad inside the arc at the right.
+  In the lobby under PLAYER 1'S HALF: CLASSIC, TOP or CLASSIC, BOTTOM. Sizes and places were measured in a video of the console version.
+- Tried with a test program in Armor Piercing, Overwatch, Evasion, Terminal and Sniper Fi; the other missions have not been looked at in this layout, and nobody has played with it yet.
+
 ## v0.2.1 (2026-12-25)
 
 - Swapping the controllers in the lobby (Y): held, the button swapped them again and again. Now once for each press.
