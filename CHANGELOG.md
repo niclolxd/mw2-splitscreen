@@ -2,7 +2,7 @@
 
 ## Not released yet
 
-- Buttons have the size they have on the consoles, measured in the fonts of the PS3 version
+- Buttons have the size they have on the consoles, measured in the fonts of the PS3 version. The round Xbox buttons are as large as the PlayStation ones
 - The D-pad stands inside the arc at the ammo in every layout (one above the other it was far to the left of it), with the items as large and as close to it as on the console
 - Classic view: ammo, arc, D-pad and "Press and hold .. for .." are as large and in the same place as in a video of the console
 - The arrow of the mouse is above our lobby and settings, no longer below them; texts stand in the middle of the highlighted line
