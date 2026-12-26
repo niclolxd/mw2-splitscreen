@@ -1,4 +1,4 @@
-# MW2 Split-Screen
+﻿# MW2 Split-Screen
 
 Local 2-player split-screen Special Ops with controllers for the PC version of Call of Duty: Modern Warfare 2 (2009),
 64-bit Steam build (`iw4sp.exe`).
@@ -6,6 +6,7 @@ Local 2-player split-screen Special Ops with controllers for the PC version of C
 **Status: early test version.** See [CHANGELOG.md](CHANGELOG.md).
 - SPLIT SCREEN in the game's own Special Ops menu, with a lobby for both players
 - two halves, one above the other, side by side or "Classic" as on the consoles, each player with their own controller (with rumble), gun and HUD
+- button pictures as on the consoles (our own drawings, inside the mod; pictures of your own in `<game>\glyphs\xbox` or `<game>\glyphs\ps3` are used instead when they are there)
 - played offline; nothing is sent to other players
 
 A separate project from [mw3-splitscreen](https://github.com/niclolxd/mw3-splitscreen), with the same aim.

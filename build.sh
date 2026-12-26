@@ -9,6 +9,6 @@ FLAGS="-std=c++20 -O2 -Wall -static -s"
 OUT=build
 [ "$1" = test ] && OUT=build/test && FLAGS="$FLAGS -DMW2SS_TEST"
 mkdir -p "$OUT"
-"$BIN/x86_64-w64-mingw32-clang++" $FLAGS -shared -o "$OUT/mw2ss.dll" src/mw2ss.cpp -lhid -lsetupapi
+"$BIN/x86_64-w64-mingw32-clang++" $FLAGS -shared -o "$OUT/mw2ss.dll" src/mw2ss.cpp -lhid -lsetupapi -lole32 -luuid -lwindowscodecs
 "$BIN/x86_64-w64-mingw32-clang++" $FLAGS -mwindows -municode -o "$OUT/mw2ss.exe" src/launcher.cpp -lshell32
 ls -la "$OUT/"

@@ -1,5 +1,18 @@
 # Changes
 
+## v0.3.1 (2026-12-25)
+
+- **The buttons in hints, menus and labels are pictures, as on the consoles**: the mod carries its own drawings of every button, in an Xbox set and a
+  PlayStation set, and draws the one that belongs to the controller in that player's hands (DualSense or DualShock 4: cross, circle, square, triangle,
+  L1..R3; Xbox pads and the Steam Controller: A, B, X, Y, LB..RT). With two different pads each half follows its own.
+- A picture of your own is used instead when it lies in `<game>\glyphs\xbox\...` or `<game>\glyphs\ps3\...` (same file names, PNG). None is needed:
+  the mod works without that folder.
+
+Not tried:
+- The pictures were seen on screen in the WaW mod and measured in the MW3 one (a log of what each button reads); nobody has looked at MW2's hints
+  with a pad in hand since the pictures went in
+
+
 ## v0.3.0 (2026-12-25)
 
 - **Classic layout**, as on the consoles: two pictures set off against each other, the map of each player in the black corner beside their picture, the D-pad inside the arc at the right.
