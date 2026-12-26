@@ -2192,6 +2192,15 @@ struct MapOrders {
   size_t used;
   float larger, dx, dy;  // how the layout is changed for it; found out from where the map then stands
 } g_mapOrders[2];
+// Classic view: "Press and hold .. for .." larger and higher, as measured in a video of the console.
+void hints_place() {
+  float* const p = &at<float>(0x1405e0c60);
+  const float larger = 1.14f;
+  p[0] *= larger, p[1] *= larger;
+  for (const int i : {4, 5, 0xa, 0xb, 0xc, 0xd, 0x12, 0x13, 0x14, 0x15}) p[i] /= larger;
+  p[0x1a] = fmaxf(0, (p[8] - 640.f * p[0]) / 2);
+  p[9] -= 2 * 88.f * float(at<int>(0x140548c00)) / 1080;
+}
 int paint_hud_menus(bool open, bool clear = false) {  // only the open menus, or all but them; returns how many were left out
   static uintptr_t was[640];
   uintptr_t* list = &at<uintptr_t>(kHudMenus + 0x38);
@@ -2204,13 +2213,24 @@ int paint_hud_menus(bool open, bool clear = false) {  // only the open menus, or
     return 0;
   }
   memcpy(was, list, size_t(n) * 8);
+  uintptr_t hint = 0;
   int k = 0, maps = 0;  // the map set aside does not count as left out: that means a pause
   for (int i = 0; i < n; i++)
-    if (menu_over_both(was[i]) == open && !(clear && menu_darkens(was[i])) && !(g_mapOnly && !is_map(was[i])) && !(g_mapLeft && is_map(was[i]))) list[k++] = was[i];
+    if (!open && !g_mapOnly && g_split && classic() && was[i] && mem<const char*>(was[i], 0) && !strcmp(mem<const char*>(was[i], 0), "cursorhints")) hint = was[i], maps++;
+    else if (menu_over_both(was[i]) == open && !(clear && menu_darkens(was[i])) && !(g_mapOnly && !is_map(was[i])) && !(g_mapLeft && is_map(was[i]))) list[k++] = was[i];
     else if (g_mapLeft && is_map(was[i])) maps++;
   count = k;
   if (open) stack = 0;  // the HUD's own open ones belong to the halves
   if (!open || k) paint(va(kHudMenus));
+  if (hint) {
+    float* const p = &at<float>(0x1405e0c60);
+    float before[0x1b];
+    memcpy(before, p, sizeof before);
+    hints_place();
+    list[0] = hint, count = 1;
+    paint(va(kHudMenus));
+    memcpy(p, before, sizeof before);
+  }
   memcpy(list, was, size_t(n) * 8);
   count = n;
   stack = stackWas;
@@ -2294,9 +2314,22 @@ void hook_hud_menus(uintptr_t dc) {  // 0x140094026
   map_take();
   at<float>(kHudMenus + 0x34) = now;
 }
+struct Arrow { bool due; const float* place; float x, y, w, h; int hAlign, vAlign; const float* rgba; void* material; } g_arrow = {};
+bool g_arrowLater = false;  // the arrow of the mouse waits until our own page is drawn, or it was below it
+void draw_arrow() {
+  if (!g_arrow.due) return;
+  g_arrow.due = false;
+  const Arrow& a = g_arrow;
+  reinterpret_cast<void (*)(const float*, float, float, float, float, int, int, const float*, void*)>(va(0x140243c80))(a.place, a.x, a.y, a.w, a.h, a.hAlign, a.vAlign, a.rgba, a.material);
+}
+void hook_main_menu(int lc) {  // 0x1400d59fe, 0x1400d5a56
+  g_arrowLater = at<int>(0x140533cb8) <= 1;  // hook_ui_over draws it
+  reinterpret_cast<void (*)(int)>(va(0x14024d540))(lc);
+  g_arrowLater = false;
+}
 void hook_menu(int lc) {  // 0x1400d590f: would go into the list of the lower half
   if (g_split) g_menuLate = true;
-  else reinterpret_cast<void (*)(int)>(va(0x14024d540))(lc);
+  else hook_main_menu(lc);
 }
 void ui_rect(float x, float y, float w, float h, const float* rgba);
 bool fov_preview();
@@ -2331,12 +2364,15 @@ void hook_after_halves() {  // 0x1400d5934: from here on things are drawn over t
   static int said = 0;
   const int left = paint_hud_menus(true);
   if (said < 2) said++, logf("menu over both halves: %d of the HUD's menus open", at<int>(kHudMenus + 0x1438) - left);
+  g_arrowLater = true;
   reinterpret_cast<void (*)(int)>(va(0x14024d540))(0);
+  g_arrowLater = false;
   reinterpret_cast<void (*)()>(va(0x1400dad20))();
   settings_draw();
   end_p2_draw();
   end_hint_draw();
   end_stats_draw();
+  draw_arrow();
 }
 
 // The game updates the sounds while it builds a view, and then stops every loop that was not asked for since the last time. With two
@@ -2746,7 +2782,7 @@ uint64_t hook_cmd_get(int lc, int n, UserCmd* out) {
 // Made for half the height alone everything is half as big: texts are drawn larger by g_hudScale, the crosshair, the scope
 // and what fills the picture are not.
 float g_hudScale = 1.3f;  // "!hud 1.3"
-float hud_scale() { return side_by_side() ? g_hudScale / 2 : g_hudScale; }  // of a half's height: texts are as large as one above the other
+float hud_scale() { return side_by_side() ? g_hudScale / 2 : classic() ? g_hudScale * 1.2f : g_hudScale; }  // of a half's height: texts are as large as one above the other
 void hud_place(float scale) {
   float* const p = &at<float>(0x1405e0c60);
   const Half half = half_on_screen(g_pass);
@@ -2765,6 +2801,11 @@ void hud_place(float scale) {
     const float by = p[1] / p[0];
     p[0] = p[1], p[4] = p[5];
     for (const int i : {0xa, 0xc, 0x12, 0x14}) p[i] /= by;  // left and right edge
+  }
+  if (classic()) {  // the edges on the right and below, as measured in a video of the console: the upper picture ends inside the screen and needs hardly any
+    const float inch = float(at<int>(0x140548c00)) / 1080, right = (half.y ? -55.f : 10.f) * inch, down = (half.y ? 6.f : 30.f) * inch;
+    for (const int i : {0x10, 0x18}) p[i] += right, p[i + 1] += down;
+    for (const int i : {0xc, 0x14}) p[i] += right / p[0], p[i + 1] += down / p[1];
   }
   p[0] *= scale;
   p[1] *= scale;
@@ -2793,20 +2834,24 @@ void hook_dpad(int lc, float* rect, void* rgba, void* material) {  // 0x1400af7f
 // As on the consoles: a cross, and what each direction brings around it. The PC game has only a row of pictures, for the number keys.
 bool glyph_draw(char id, float x, float y, float w, float h, float alpha);
 void hook_dpad_slot(int lc, float* rect, float x, float y, uint64_t slot, uint64_t rgba, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
-  constexpr float kPic = 23, kArm = 10;  // the middle of the cross, from the middle of the bottom edge
-  // on narrow screens (4:3, 5:4) further left: the rounds of the magazine begin 135 units from the right and take up to 160 pixels
+  // Measured in a video of the console, in lines of 1080: the cross 64 wide, the pictures 54 (they have a wide rim) and 50 beside, 44 above its middle.
   const float* const p = &at<float>(0x1405e0c60);
-  // classic: at the right end, inside the arc, as on the console
   const float inch = float(at<int>(0x140548c00)) / 1080;
-  const float kX = classic() ? (p[8] / 2 - 104 * inch) / p[0] : fminf(222, (p[0x18] - p[8] / 2 - 160) / p[0] - 135 - kArm - 1 - kPic);
-  const float kY = classic() ? -70 * inch / p[1] : -37;
+  const float line = inch / p[0] / (classic() ? 1.f : 1.2f), kArm = 32 * line, kPic = 54 * line;  // one of these lines in units
+  // the middle of the cross, from the middle of the bottom edge
+  const float kX = (p[8] / 2 - (!classic() ? 106 : half_on_screen(g_pass).y ? 173 : 108) * inch) / p[0], kY = -(classic() ? 65 : 55) * inch / p[1];  // inside the arc of the compass
   const int n = int(slot & 3);  // up, down, left, right
   float r[5];
   memcpy(r, rect, sizeof r);
   if (g_split && g_pads[g_inP2 ? 1 : 0].on) {
-    r[0] = kX - kPic / 2 + (n == 2 ? -1 : n == 3 ? 1 : 0) * (kArm + 1 + kPic / 2);
-    r[1] = kY - kPic / 2 + (n == 0 ? -1 : n == 1 ? 1 : 0) * (kArm + 1 + kPic / 2);
+    r[0] = kX - kPic / 2 + (n == 2 ? -1 : n == 3 ? 1 : 0) * 50 * line;
+    r[1] = kY - kPic / 2 + (n == 0 ? -44 : n == 1 ? 44 : 3) * line;
     r[2] = r[3] = kPic;
+    float size;  // the number, 22 beside the middle of its picture and 16 high
+    memcpy(&size, &c, sizeof size);
+    size *= 1.63f;
+    memcpy(&c, &size, sizeof size);
+    x += 1 - 5 * line, y += 8.5f - 19 * line;
     reinterpret_cast<uint8_t*>(r)[0x10] = 2, reinterpret_cast<uint8_t*>(r)[0x11] = 3;
     bool any = false;
     for (int i = 0; i < 4; i++) any |= reinterpret_cast<uint8_t (*)(int, uint32_t)>(va(0x14008b280))(lc, i) != 0;  // as for the game's own: a used up weapon is none
@@ -2814,7 +2859,7 @@ void hook_dpad_slot(int lc, float* rect, float x, float y, uint64_t slot, uint64
     if (n == 0 && any) {
       auto place = reinterpret_cast<uintptr_t (*)(int)>(va(0x1400daf10))(lc);
       const float* fade = reinterpret_cast<const float*>(rgba);
-      float q[4] = {kX - kArm - 1, kY - kArm - 1, kArm * 2 + 2, kArm * 2 + 2};  // the D-pad of this player's own pad
+      float q[4] = {kX - kArm, kY - kArm, kArm * 2, kArm * 2};  // the D-pad of this player's own pad
       reinterpret_cast<void (*)(uintptr_t, float*, float*, float*, float*, int, int)>(va(0x1400da670))(place, q, q + 1, q + 2, q + 3, 2, 3);
       glyph_draw('H', q[0], q[1], q[2], q[3], (fade ? fade[3] : 1.f) * 0.9f);
     }
@@ -2954,6 +2999,8 @@ bool detour(uintptr_t fn, const uint8_t* expect, size_t n, void* hook, void** or
 #define GLYPH_IMAGE 0x80
 #define GLYPH_TEXTURE 0
 #define GLYPH_ENTRY_IMAGE 8
+#define GLYPH_FONTS {{"fonts/bigFont", 26, true}, {"fonts/extraBigFont", 26, true}, {"fonts/smallFont", 16, false}, {"fonts/boldFont", 21, false}, {"fonts/normalFont", 21, false}, {"fonts/objectiveFont", 21, false}, {"fonts/hudBigFont", 22, true}, {"fonts/hudSmallFont", 13, false}}
+#define GLYPH_L1 GlyphBox{32, 18, 32}
 #ifdef MW2SS_TEST
 #define GLYPH_TEST
 #endif
@@ -2962,19 +3009,24 @@ void glyph_quad(float x, float y, float w, float h, const float* c, void* materi
   reinterpret_cast<void (*)(float, float, float, float, float, float, float, float, const float*, void*)>(va(0x14000cd20))(x, y, w, h, 0, 0, 1, 1, c, material);
 }
 bool glyph_pad_ps() { return is_ps(g_inP2 ? g_pads[1] : g_pads[0].on ? g_pads[0] : g_pads[1]); }  // of the player whose half is being drawn
-#include "glyphs.h"
-
-using RawText_t = void* (*)(const char* s, int max, void* font, float x, float y, float sx, float sy, float rot, const float* rgba, int style, int cursor, char cursorChar);
-using RawWidth_t = int (*)(const char* s, int max, void* font);
-RawText_t g_origText = nullptr;
-RawWidth_t g_origWidth = nullptr;
-float button_height(void* font) { return mem<int>(uintptr_t(font), 8) * 1.12f; }  // at text scale 1
 void capital_place(void* font, float* middle, float* height) {  // where the font draws its capitals, from the line
   const uintptr_t glyph = mem<uintptr_t>(uintptr_t(font), 0x20) + ('B' - 0x20) * 0x18;
   *height = mem<uint8_t>(glyph, 6);
   *middle = mem<int8_t>(glyph, 3) + *height / 2;
 }
-float button_room(char id, void* font) { return button_height(font) * (button_aspect(id) + 0.12f); }
+#include "glyphs.h"
+float line_in(float top, float high, float scale) {  // where the line of a text has to be for its capitals to stand in the middle
+  void* const font = at<void*>(0x141a3aae8);
+  float middle = 0, tall = 0;
+  if (font) capital_place(font, &middle, &tall);
+  return top + high / 2 - middle * scale;
+}
+
+using RawText_t = void* (*)(const char* s, int max, void* font, float x, float y, float sx, float sy, float rot, const float* rgba, int style, int cursor, char cursorChar);
+using RawWidth_t = int (*)(const char* s, int max, void* font);
+RawText_t g_origText = nullptr;
+RawWidth_t g_origWidth = nullptr;
+float button_room(char id, void* font) { return glyph_box(id, font).room; }
 const char* button_mark(const char* name, bool ps);
 // "Back - ESC" in the game's menus: with a controller in player 1's hands the button that does the same (B is sent as ESC).
 bool end_screen_up();
@@ -3042,13 +3094,12 @@ void* hook_text(const char* s, int max, void* font, float x, float y, float sx, 
     }
     if (!m || !m[1]) break;
     const char id = m[1];
-    const float h = button_height(font) * sy;
     float middle, tall;
     capital_place(font, &middle, &tall);
-    const int size = h < 8 ? 8 : h > 120 ? 120 : int(h + 0.5f);
-    const float left = floorf(x + button_height(font) * sx * 0.06f + 0.5f), top = floorf(y + middle * sy - size / 2.f + 0.5f);
+    const GlyphBox box = glyph_box(id, font);
+    const float wide = box.w * sy, high = box.h * sy, left = floorf(x + (box.room * sx - wide) / 2 + 0.5f), top = floorf(y + middle * sy - high / 2 + 0.5f);
     const float alpha = rgba ? rgba[3] : 1.f;
-    if (const char* const name = glyph_file(id, glyph_style(id)); !glyph_draw(id, left, top, float(size) * button_aspect(id), float(size), alpha) && name)
+    if (const char* const name = glyph_file(id, glyph_style(id)); !glyph_draw(id, left, top, wide, high, alpha) && name)
       g_origText(name, 0x7fffffff, font, left, y, sx, sy, rot, rgba, style, -1, 0);  // no picture: its name
     x += button_room(id, font) * sx;
     s = m + 2;
@@ -3235,7 +3286,7 @@ void p2_menu_draw() {  // looks like the one of the MW3 mod
   for (int i = 0; i < M_COUNT; i++) {
     const float y = top + (94 + 26 * i) * k;
     const bool sel = i == g_p2Menu.item;
-    if (sel) ui_rect(x - 10 * k, y - 20 * k, w + 20 * k, 26 * k, bar);
+    if (sel) ui_rect(x - 10 * k, y - (line_in(0, 26, 0.38f)) * k, w + 20 * k, 26 * k, bar);
     ui_text(sel && g_p2Menu.confirm ? (i == M_QUIT ? "QUIT FOR BOTH PLAYERS?" : "RESTART FOR BOTH PLAYERS?") : names[i], x, y, 0.38f * k, sel ? white : grey);
     char v[16] = "";
     if (i == M_SENS) snprintf(v, sizeof v, "%d", p.sens);
@@ -4296,7 +4347,7 @@ void lobby_draw() {  // on the right, below the picture of the mission
   const float step = rows > 3 ? 27 : 30;
   if (l.chosen) {
     box(x0, y, w0, 28, head);
-    text(mission_name(*l.chosen), x0 + 14, y + 21, 0.38f, white);
+    text(mission_name(*l.chosen), x0 + 14, line_in(y, 28, 0.38f), 0.38f, white);
     y += 30;
   }
   for (int p = 0; p < 2; p++) {
@@ -4308,11 +4359,11 @@ void lobby_draw() {  // on the right, below the picture of the mission
     text(s, x0 + 14, y + 18 - low / 3, 0.4f, white);
     const char* device = !here ? "Connect a controller" : !pad.on ? "Keyboard and mouse" : ps ? g_hid[pad.slot - 4].name : "Xbox controller";
     text(device, x0 + 14, y + 35 - low * 0.8f, 0.31f, here ? grey : red);
-    if (l.ready[p]) right("READY", x0 + w0 - 12, y + 27 - low / 2, 0.46f, green);
-    else if (p == 0 || (here && !l.chosen)) right(l.chosen ? "Not ready" : p == 0 ? "Choosing a mission" : "Waiting", x0 + w0 - 12, y + 27 - low / 2, 0.36f, grey);
+    if (l.ready[p]) right("READY", x0 + w0 - 12, line_in(y, 40 - low, 0.46f), 0.46f, green);
+    else if (p == 0 || (here && !l.chosen)) right(l.chosen ? "Not ready" : p == 0 ? "Choosing a mission" : "Waiting", x0 + w0 - 12, line_in(y, 40 - low, 0.36f), 0.36f, grey);
     else if (here) {
       snprintf(s, sizeof s, "Press %s when ready", button_mark("A", ps));
-      right(s, x0 + w0 - 12, y + 27 - low / 2, 0.36f, white);
+      right(s, x0 + w0 - 12, line_in(y, 40 - low, 0.36f), 0.36f, white);
     }
     y += 44 - low;
   }
@@ -4320,7 +4371,7 @@ void lobby_draw() {  // on the right, below the picture of the mission
     const int left3 = 3 - int((GetTickCount() - l.bothSince) / 1000);
     snprintf(s, sizeof s, "STARTING IN %d", left3 < 1 ? 1 : left3);
     box(x0, y, w0, 34, head);
-    text(s, x0 + (w0 - ui_width(s, 0.42f)) / 2, y + 24, 0.42f, green);
+    text(s, x0 + (w0 - ui_width(s, 0.42f)) / 2, line_in(y, 34, 0.42f), 0.42f, green);
   } else if (l.chosen) {
     static const char* const skills[] = {"", "REGULAR", "HARDENED", "VETERAN"}, *const places[] = {"TOP", "BOTTOM", "LEFT", "RIGHT", "CLASSIC, TOP", "CLASSIC, BOTTOM"};
     for (int i = 0; i < LR_COUNT; i++) {
@@ -4335,10 +4386,10 @@ void lobby_draw() {  // on the right, below the picture of the mission
       if (i == LR_ROLE) snprintf(s, sizeof s, "< PLAYER %d >", l.role2 ? 2 : 1);
       if (i == LR_PLACE) snprintf(s, sizeof s, "< %s >", places[g_place]);
       if (i == LR_READY) {
-        text(s, x0 + 14, y + step - 8, 0.38f, on ? white : grey);
+        text(s, x0 + 14, line_in(y, step - 2, 0.38f), 0.38f, on ? white : grey);
       } else {
-        text(i == LR_SKILL ? "DIFFICULTY" : i == LR_ROLE ? "GUNNER IN THE AIR" : "PLAYER 1'S HALF", x0 + 14, y + step - 8, 0.35f, on ? white : grey);
-        right(s, x0 + w0 - 12, y + step - 8, 0.33f, on ? white : grey);
+        text(i == LR_SKILL ? "DIFFICULTY" : i == LR_ROLE ? "GUNNER IN THE AIR" : "PLAYER 1'S HALF", x0 + 14, line_in(y, step - 2, 0.35f), 0.35f, on ? white : grey);
+        right(s, x0 + w0 - 12, line_in(y, step - 2, 0.33f), 0.33f, on ? white : grey);
       }
       y += step;
     }
@@ -4354,6 +4405,7 @@ void hook_ui_over(int lc) {  // 0x1400d5a81: after the menus of this picture
   if (g_sheet) return glyph_sheet();
 #endif
   if (at<int>(0x140533cb8) <= 1 && lobby_page()) lobby_draw();
+  draw_arrow();
 }
 void hook_menu_cursor(const float* place, float x, float y, float w, float h, int hAlign, int vAlign, const float* rgba, void* material) {  // 0x14024d725
   static POINT last = {-1, -1};  // the real mouse: the game itself moves its arrow when a menu opens (0x14024d410)
@@ -4363,10 +4415,13 @@ void hook_menu_cursor(const float* place, float x, float y, float w, float h, in
   if (last.x != -1 && (now.x != last.x || now.y != last.y)) moved = tick();
   last = now;
   if (g_pads[0].on && (!moved || GetTickCount() - moved > 3000)) return;
-  reinterpret_cast<void (*)(const float*, float, float, float, float, int, int, const float*, void*)>(va(0x140243c80))(place, x, y, w, h, hAlign, vAlign, rgba, material);
+  g_arrow = {true, place, x, y, w, h, hAlign, vAlign, rgba, material};
+  if (!g_arrowLater) draw_arrow();
 }
 bool install_lobby() {
   if (!patch_call(0x14024d725, 0x140243c80, reinterpret_cast<void*>(hook_menu_cursor))) logf("arrow of the mouse: FAILED");
+  for (const uintptr_t site : {0x1400d59feull, 0x1400d5a56ull})
+    if (!patch_call(site, 0x14024d540, reinterpret_cast<void*>(hook_main_menu))) logf("arrow of the mouse, menus: FAILED");
   bool ok = patch_call(0x1400d5a81, 0x14024d530, reinterpret_cast<void*>(hook_ui_over));
   for (const uintptr_t site : {0x1400d0df1ull, 0x1400d11faull, 0x1400d12a3ull, 0x1400d12f3ull, 0x1400d179aull})
     ok = patch_call(site, 0x14024c540, reinterpret_cast<void*>(hook_menu_key)) && ok;

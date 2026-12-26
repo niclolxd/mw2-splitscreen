@@ -2,6 +2,10 @@
 
 ## Not released yet
 
+- Buttons have the size they have on the consoles, measured in the fonts of the PS3 version
+- The D-pad stands inside the arc at the ammo in every layout (one above the other it was far to the left of it), with the items as large and as close to it as on the console
+- Classic view: ammo, arc, D-pad and "Press and hold .. for .." are as large and in the same place as in a video of the console
+- The arrow of the mouse is above our lobby and settings, no longer below them; texts stand in the middle of the highlighted line
 - Button pictures: after about three of them on the screen everything drawn later was missing, texts too (each was made of hundreds of small rectangles, and the game's list of things
   to draw was full). Each is one picture now
 - The sticks and the D-pad in hints follow the pad of the player whose half it is, not always the first one
