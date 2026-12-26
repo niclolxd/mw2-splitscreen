@@ -2791,6 +2791,7 @@ void hook_dpad(int lc, float* rect, void* rgba, void* material) {  // 0x1400af7f
   reinterpret_cast<void (*)(int, float*, void*, void*)>(va(0x14008ba40))(lc, r, rgba, material);
 }
 // As on the consoles: a cross, and what each direction brings around it. The PC game has only a row of pictures, for the number keys.
+bool glyph_draw(char id, float x, float y, float w, float h, float alpha);
 void hook_dpad_slot(int lc, float* rect, float x, float y, uint64_t slot, uint64_t rgba, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
   constexpr float kPic = 23, kArm = 10;  // the middle of the cross, from the middle of the bottom edge
   // on narrow screens (4:3, 5:4) further left: the rounds of the magazine begin 135 units from the right and take up to 160 pixels
@@ -2813,14 +2814,9 @@ void hook_dpad_slot(int lc, float* rect, float x, float y, uint64_t slot, uint64
     if (n == 0 && any) {
       auto place = reinterpret_cast<uintptr_t (*)(int)>(va(0x1400daf10))(lc);
       const float* fade = reinterpret_cast<const float*>(rgba);
-      const float alpha = fade ? fade[3] : 1.f, dark[4] = {0, 0, 0, 0.45f * alpha}, grey[4] = {0.72f, 0.74f, 0.76f, 0.8f * alpha};
-      auto bar = [&](float w, float h, const float* color) {
-        float q[4] = {kX - w / 2, kY - h / 2, w, h};
-        reinterpret_cast<void (*)(uintptr_t, float*, float*, float*, float*, int, int)>(va(0x1400da670))(place, q, q + 1, q + 2, q + 3, 2, 3);
-        ui_rect(q[0], q[1], q[2], q[3], color);
-      };
-      bar(kArm * 2 + 2, kArm * 0.7f + 2, dark), bar(kArm * 0.7f + 2, kArm * 2 + 2, dark);
-      bar(kArm * 2, kArm * 0.7f, grey), bar(kArm * 0.7f, kArm * 2, grey);
+      float q[4] = {kX - kArm - 1, kY - kArm - 1, kArm * 2 + 2, kArm * 2 + 2};  // the D-pad of this player's own pad
+      reinterpret_cast<void (*)(uintptr_t, float*, float*, float*, float*, int, int)>(va(0x1400da670))(place, q, q + 1, q + 2, q + 3, 2, 3);
+      glyph_draw('H', q[0], q[1], q[2], q[3], (fade ? fade[3] : 1.f) * 0.9f);
     }
   } else if (g_split) {
     r[1] -= dpad_missing(rect);  // drawn without the cross behind them

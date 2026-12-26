@@ -5,6 +5,7 @@
 - Button pictures: after about three of them on the screen everything drawn later was missing, texts too (each was made of hundreds of small rectangles, and the game's list of things
   to draw was full). Each is one picture now
 - The sticks and the D-pad in hints follow the pad of the player whose half it is, not always the first one
+- The D-pad inside the arc at the ammo is the one of each player's own pad, instead of a grey cross
 - The simple drawn buttons of older versions are gone; if a picture cannot be read, the name of the button stands there
 - Tried with a test program: all 27 buttons in four sizes, an Xbox pad and a PlayStation pad for either player
 
