@@ -5,6 +5,8 @@
 - Player 1's half (top, bottom, left, right, classic) can be changed in both pause menus as well, not only in the lobby
 - The figure that crouches or lies down no longer covers the D-pad: it stands left of it, above the name of the weapon
 - The radio no longer falls silent for the whole mission after its first line: in Wardriving headquarters and Honey Badger speak again, and he answers when a target is marked by either player
+- Enemies near player 2 alone shout and call out as well; the game only measured the distance to player 1
+- More that only knew player 1 now counts for both (these load without errors, but have not each been tried in play): rumble and shaking of passing vehicles and explosions, helicopter missiles, bodies and helmets that vanish, enemies who keep coming only while a player is in their area, the first rockets that miss, the safe first seconds in the Gulag showers, whom the patrols in Contingency go for
 - Buttons have the size they have on the consoles, measured in the fonts of the PS3 version. The round Xbox buttons are as large as the PlayStation ones
 - The D-pad stands inside the arc at the ammo in every layout (one above the other it was far to the left of it), with the items as large and as close to it as on the console
 - Classic view: ammo, arc, D-pad and "Press and hold .. for .." are as large and in the same place as in a video of the console

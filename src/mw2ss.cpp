@@ -2729,6 +2729,68 @@ void hook_listener(int lc, int ent, uintptr_t pos, uintptr_t axis, float* vel) {
   if (g_inP2) return second_ear(ent, pos, axis, vel);
   reinterpret_cast<void (*)(int, int, uintptr_t, uintptr_t, float*)>(va(0x14023db90))(lc, ent, pos, axis, vel);
 }
+// Many scripts only know "level.player", the first player: near player 2 alone soldiers said nothing, a passing tank did not shake the
+// controller, bodies vanished before their eyes. The text of a script passes here before it is read. What is put in are functions the
+// scripts have already (maps\_utility), each fragment is taken where it stands, and a script without it stays as it is.
+const char* const kBoth[][2] = {
+    // shouting and calling out: only within some distance of a player
+    {"Distance( level.player.origin, self.origin ) > level.bcs_maxTalkingDistFromPlayer", "Distance( get_closest_player( self.origin ).origin, self.origin ) > level.bcs_maxTalkingDistFromPlayer"},
+    {"Distance( level.player.origin, burster.origin ) > anim.fbt_desiredDistMax", "Distance( get_closest_player( burster.origin ).origin, burster.origin ) > anim.fbt_desiredDistMax"},
+    {"if( Distance( self.origin, level.player.origin ) < 1024 )", "if( Distance( self.origin, get_closest_player( self.origin ).origin ) < 1024 )"},
+    {"if ( distance( grenade.origin, level.player.origin ) < 512 )", "if ( distance( grenade.origin, get_closest_player( grenade.origin ).origin ) < 512 )"},
+    // the last grenade of a dying soldier not right beside a player; bodies and helmets do not vanish while a player is near or looks
+    {"if ( distance( self.origin, level.player.origin ) < 175 )", "if ( distance( self.origin, maps\\_utility::get_closest_player( self.origin ).origin ) < 175 )"},
+    {"if ( distanceSquared( self.origin, level.player.origin ) > 512 * 512 )", "if ( distanceSquared( self.origin, get_closest_player( self.origin ).origin ) > 512 * 512 )"},
+    {"if ( !within_fov( level.player.origin, level.player.angles, self.origin, DEATH_DELETE_FOV ) )",
+     "if ( !within_fov( level.player.origin, level.player.angles, self.origin, DEATH_DELETE_FOV ) && !within_fov( level.players[ level.players.size - 1 ].origin, level.players[ level.players.size - 1 ].angles, "
+     "self.origin, DEATH_DELETE_FOV ) )"},
+    {"self.attacker == level.player && damageType == \"melee\"", "isPlayer( self.attacker ) && damageType == \"melee\""},
+    // shaking and rumble
+    {"while ( level.player IsTouching( areatrigger ) && self.rumbleon", "while ( any_players_istouching( areatrigger ) && self.rumbleon"},
+    {"if ( DistanceSquared( self.origin, level.player.origin ) > 9000000 )", "if ( DistanceSquared( self.origin, get_closest_player( self.origin ).origin ) > 9000000 )"},
+    {"level.player PlayRumbleOnEntity( self.v[ \"rumble\" ] );", "foreach ( player in level.players ) player PlayRumbleOnEntity( self.v[ \"rumble\" ] );"},
+    // the first rockets miss a player, and the first seconds in the showers are safe
+    {"if ( guy.enemy != level.player )", "if ( !isPlayer( guy.enemy ) )"},
+    {"thread rpgPlayerRepulsor_create();", "thread rpgPlayerRepulsor_create( guy.enemy );"},
+    {"rpgPlayerRepulsor_create()", "rpgPlayerRepulsor_create( player )"},
+    {"Missile_CreateRepulsorEnt( level.player, 5000, 800 )", "Missile_CreateRepulsorEnt( player, 5000, 800 )"},
+    {"level.player delayThread( 6, maps\\_gameskill::update_player_attacker_accuracy );",
+     "foreach ( player in level.players ) { player.attackeraccuracy = 0; player delayThread( 6, maps\\_gameskill::update_player_attacker_accuracy ); }"},
+    // whom soldiers go for, and soldiers who only come while a player is in their area
+    {"level.player setthreatbiasgroup( \"player\" );", "foreach ( player in level.players ) player setthreatbiasgroup( \"player\" );"},
+    {"while ( requires_player && !level.player isTouching( trigger ) )", "while ( requires_player && !any_players_istouching( trigger ) )"},
+    {"while ( !level.player isTouching( trigger ) )", "while ( !any_players_istouching( trigger ) )"},
+};
+char* hook_script_text(uintptr_t name, const char* file, uintptr_t where, int kind) {  // calls of 0x140217950
+  static char* mine = nullptr;  // read to its end before the next one is asked for
+  char* const text = reinterpret_cast<char* (*)(uintptr_t, const char*, uintptr_t, int)>(va(0x140217950))(name, file, where, kind);
+  if (!text || !g_local || !strstr(text, "level.player")) return text;
+#ifdef MW2SS_TEST
+  if (g_try & 512) return text;  // "!try 512" before the start: as in the game
+#endif
+  char* now = text;
+  int changed = 0;
+  for (const auto& b : kBoth) {
+    const size_t was = strlen(b[0]), is = strlen(b[1]);
+    for (size_t from = 0;;) {
+      const char* const p = strstr(now + from, b[0]);
+      if (!p) break;
+      const size_t before = p - now, rest = strlen(p + was) + 1;
+      char* const made = static_cast<char*>(malloc(before + is + rest));
+      if (!made) break;
+      memcpy(made, now, before);
+      memcpy(made + before, b[1], is);
+      memcpy(made + before + is, p + was, rest);
+      if (now != text) free(now);
+      now = made, from = before + is, changed++;
+    }
+  }
+  if (!changed) return text;
+  free(mine);
+  mine = now;
+  logf("script %.60s: %d places for both players", file, changed);
+  return mine;
+}
 // Scripts wait for a spoken line to end. How long it takes is told to the server ("sl"), in co-op by the one of the two computers the
 // line belongs to. Here is only one: a line of the other's was never told, and every line of the radio after it waited for good.
 void hook_sound_length(uint64_t line, uint16_t ms, int always, int whose) {  // calls of 0x1400a91e0
@@ -3655,6 +3717,7 @@ bool install_player2() {
   for (const uintptr_t s : {0x140230f77ull, 0x1402343b3ull}) put(s, 0x1402349a0, hook_server_step<0x1402349a0>);
   put(0x1400af7fd, 0x14008ba40, hook_dpad);
   put(0x1400af128, 0x1400addf0, hook_stance);
+  for (const uintptr_t s : {0x140216b16ull, 0x140216cedull}) put(s, 0x140217950, hook_script_text);
   for (const uintptr_t s : {0x1400b5be6ull, 0x140237905ull, 0x1402379c5ull, 0x140239a56ull, 0x14023b117ull}) put(s, 0x1400a91e0, hook_sound_length);
   for (const uintptr_t s : {0x1400af864ull}) put(s, 0x14008b5a0, hook_dpad_slot);
   for (const uintptr_t s : {0x1400bcc5aull}) put(s, 0x140233de0, hook_server_ahead);
