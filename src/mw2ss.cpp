@@ -628,7 +628,7 @@ uintptr_t p2_ps() {  // real address, 0 while there is no player 2
 bool online_coop() { return !g_local && at<uint8_t>(0x14052fb5c); }  // with a friend, through the game's own lobby
 bool game_menu_input() { return at<uint32_t>(0x140533cb0) & 0x11; }  // 0x10 a menu, 1 the console
 // Player 2's own pause menu, in the lower half. It pauses the game for both.
-enum { M_RESUME, M_SENS, M_INVERT, M_ASSIST, M_FOV, M_HUD, M_RUMBLE, M_RESTART, M_QUIT, M_COUNT };
+enum { M_RESUME, M_SENS, M_INVERT, M_ASSIST, M_FOV, M_HUD, M_VIEW, M_RUMBLE, M_RESTART, M_QUIT, M_COUNT };
 struct P2Menu {
   bool open = false, confirm = false;  // confirm: restart or quit chosen, waiting for A (yes) or B (no)
   int item = 0, stick = 0;             // stick: the last direction, so that one push is one step
@@ -2868,6 +2868,19 @@ void hook_dpad_slot(int lc, float* rect, float x, float y, uint64_t slot, uint64
   }
   reinterpret_cast<void (*)(int, float*, float, float, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t)>(va(0x14008b5a0))(lc, r, x, y, slot, rgba, b, c, d, e);
 }
+// The figure that crouches or lies down (0x1400addf0). Its place is free on the PC, where the d-pad is a row of pictures; here it lay on the cross. So left of the compass's arc, above the weapon's name.
+void hook_stance(int lc, const float* rect, uint64_t rgba, uint64_t font, uint64_t scale, uint64_t style) {  // 0x1400af128
+  float r[5];
+  memcpy(r, rect, sizeof r);
+  if (g_split && g_pads[g_inP2 ? 1 : 0].on) {
+    const float* const p = &at<float>(0x1405e0c60);
+    const float inch = float(at<int>(0x140548c00)) / 1080, line = inch / p[0] / (classic() ? 1.f : 1.2f);  // as for the d-pad
+    r[0] = (p[8] / 2 - (!classic() ? 106 : half_on_screen(g_pass).y ? 173 : 108) * inch) / p[0] - 115 * line - fabsf(r[2]) / 2;  // less than nothing: the picture is mirrored
+    r[1] = -(classic() ? 65 : 55) * inch / p[1] - 92 * line - fabsf(r[3]) / 2;
+    reinterpret_cast<uint8_t*>(r)[0x10] = 2, reinterpret_cast<uint8_t*>(r)[0x11] = 3;
+  }
+  reinterpret_cast<void (*)(int, const float*, uint64_t, uint64_t, uint64_t, uint64_t)>(va(0x1400addf0))(lc, r, rgba, font, scale, style);
+}
 void hook_draw_hud(int lc) {
   static uintptr_t show = 0;  // the menus of the HUD ask for this setting by its name
   if (!show) show = reinterpret_cast<uintptr_t (*)(const char*)>(va(0x14026bdf0))("hud_drawHUD");
@@ -3159,6 +3172,8 @@ bool fov_preview() {
 void fov_step(Pad& p, int by);
 void hud_step(int by);
 int hud_shown();
+void place_step(int by);
+const char* const kPlaceNames[] = {"TOP", "BOTTOM", "LEFT", "RIGHT", "CLASSIC, TOP", "CLASSIC, BOTTOM"};
 void settings_input() {  // once per picture; these buttons do nothing in the game's menus
   static WORD was[2] = {};
   bool changed = false;
@@ -3178,6 +3193,7 @@ void settings_input() {  // once per picture; these buttons do nothing in the ga
     if (down & X_X) p.invert = !p.invert, changed = true;
     if (down & X_BACK) g_rumble[i] = !g_rumble[i], changed = true;
     if (const int size = (down & X_R3) ? 1 : (down & X_L3) ? -1 : 0) hud_step(size), g_fovAt = tick(), changed = true;
+    if (const int by = (down & X_RIGHT) ? 1 : (down & X_LEFT) ? -1 : 0) place_step(by), g_fovAt = tick();
   }
   if (changed) settings_save();
 }
@@ -3222,6 +3238,7 @@ void p2_menu_input(Pad& p) {
     case M_SENS: if (p.sens + dx >= 1 && p.sens + dx <= 10) p.sens += dx; break;
     case M_FOV: fov_step(p, dx); break;
     case M_HUD: hud_step(dx); break;
+    case M_VIEW: if (a || dx) place_step(dx < 0 ? -1 : 1); break;
     case M_RUMBLE: if (a || dx) g_rumble[1] = !g_rumble[1]; break;
     case M_INVERT: if (a || dx) p.invert = !p.invert; break;
     case M_ASSIST: if (a || dx) p.assist = !p.assist; break;
@@ -3282,11 +3299,11 @@ void p2_menu_draw() {  // looks like the one of the MW3 mod
   ui_rect(float(half.x), y0, float(half.w), hh, dim);
   const float w = W * 0.32f, x = float(half.x) + (float(half.w) - w) / 2;
   ui_text("PLAYER 2 - PAUSED", x, top + 62 * k, 0.55f * k, white);
-  static const char* const names[M_COUNT] = {"RESUME", "LOOK SENSITIVITY", "INVERT LOOK", "AIM ASSIST", "FIELD OF VIEW", "HUD SIZE (BOTH)", "RUMBLE", "RESTART MISSION", "QUIT MISSION"};
+  static const char* const names[M_COUNT] = {"RESUME", "LOOK SENSITIVITY", "INVERT LOOK", "AIM ASSIST", "FIELD OF VIEW", "HUD SIZE (BOTH)", "PLAYER 1'S HALF", "RUMBLE", "RESTART MISSION", "QUIT MISSION"};
   for (int i = 0; i < M_COUNT; i++) {
-    const float y = top + (94 + 26 * i) * k;
+    const float y = top + (92 + 24 * i) * k;
     const bool sel = i == g_p2Menu.item;
-    if (sel) ui_rect(x - 10 * k, y - (line_in(0, 26, 0.38f)) * k, w + 20 * k, 26 * k, bar);
+    if (sel) ui_rect(x - 10 * k, y - (line_in(0, 24, 0.38f)) * k, w + 20 * k, 24 * k, bar);
     ui_text(sel && g_p2Menu.confirm ? (i == M_QUIT ? "QUIT FOR BOTH PLAYERS?" : "RESTART FOR BOTH PLAYERS?") : names[i], x, y, 0.38f * k, sel ? white : grey);
     char v[16] = "";
     if (i == M_SENS) snprintf(v, sizeof v, "%d", p.sens);
@@ -3295,7 +3312,8 @@ void p2_menu_draw() {  // looks like the one of the MW3 mod
     if (i == M_HUD) snprintf(v, sizeof v, "%d", hud_shown());
     if (i == M_INVERT) snprintf(v, sizeof v, "%s", p.invert ? "ON" : "OFF");
     if (i == M_ASSIST) snprintf(v, sizeof v, "%s", p.assist ? "ON" : "OFF");
-    if (v[0]) ui_text(v, x + w - 50 * k, y, 0.38f * k, sel ? white : grey);
+    if (i == M_VIEW) snprintf(v, sizeof v, "%s", kPlaceNames[g_place]);
+    if (v[0]) ui_text(v, fminf(x + w - 50 * k, x + w - ui_width(v, 0.38f * k)), y, 0.38f * k, sel ? white : grey);
   }
   const bool ps = is_ps(p);
   char h[80];
@@ -3371,7 +3389,10 @@ void end_p2_draw() {
 void settings_draw() {  // over the pause menu, at the bottom of the screen
   if (!settings_up()) return;
   const float k = at<int>(0x140548c00) / 720.f, white[4] = {1, 1, 1, 0.9f}, back[4] = {0, 0, 0, 0.55f};
-  ui_rect(30 * k, 636 * k, 1130 * k, 62 * k, back);
+  ui_rect(30 * k, 609 * k, 1130 * k, 89 * k, back);
+  char where[80];
+  snprintf(where, sizeof where, "D-PAD LEFT, RIGHT:  player 1's half  < %s >", kPlaceNames[g_place]);
+  ui_text(where, 44 * k, 633 * k, 0.36f * k, white);
   for (int i = 0; i < 2; i++) {
     const Pad& p = g_pads[i];
     const bool ps = is_ps(p);
@@ -3621,6 +3642,7 @@ bool install_player2() {
   for (const uintptr_t s : {0x1400b7353ull, 0x1400b7e6eull, 0x1400b7eb0ull, 0x1400c1337ull}) put(s, 0x14023d050, hook_channel_volumes);
   for (const uintptr_t s : {0x140230f77ull, 0x1402343b3ull}) put(s, 0x1402349a0, hook_server_step<0x1402349a0>);
   put(0x1400af7fd, 0x14008ba40, hook_dpad);
+  put(0x1400af128, 0x1400addf0, hook_stance);
   for (const uintptr_t s : {0x1400af864ull}) put(s, 0x14008b5a0, hook_dpad_slot);
   for (const uintptr_t s : {0x1400bcc5aull}) put(s, 0x140233de0, hook_server_ahead);
   put(0x1400bcc65, 0x1400d5130, hook_card_wait);
@@ -4373,7 +4395,7 @@ void lobby_draw() {  // on the right, below the picture of the mission
     box(x0, y, w0, 34, head);
     text(s, x0 + (w0 - ui_width(s, 0.42f)) / 2, line_in(y, 34, 0.42f), 0.42f, green);
   } else if (l.chosen) {
-    static const char* const skills[] = {"", "REGULAR", "HARDENED", "VETERAN"}, *const places[] = {"TOP", "BOTTOM", "LEFT", "RIGHT", "CLASSIC, TOP", "CLASSIC, BOTTOM"};
+    static const char* const skills[] = {"", "REGULAR", "HARDENED", "VETERAN"};
     for (int i = 0; i < LR_COUNT; i++) {
       if (!lobby_row_used(i)) continue;
       const bool on = i == l.row;
@@ -4384,7 +4406,7 @@ void lobby_draw() {  // on the right, below the picture of the mission
       if (i == LR_READY) snprintf(s, sizeof s, "%s", l.ready[0] ? "WAITING FOR PLAYER 2" : "READY UP");
       if (i == LR_SKILL) snprintf(s, sizeof s, "< %s >", skills[l.skill]);
       if (i == LR_ROLE) snprintf(s, sizeof s, "< PLAYER %d >", l.role2 ? 2 : 1);
-      if (i == LR_PLACE) snprintf(s, sizeof s, "< %s >", places[g_place]);
+      if (i == LR_PLACE) snprintf(s, sizeof s, "< %s >", kPlaceNames[g_place]);
       if (i == LR_READY) {
         text(s, x0 + 14, line_in(y, step - 2, 0.38f), 0.38f, on ? white : grey);
       } else {

@@ -2,6 +2,8 @@
 
 ## Not released yet
 
+- Player 1's half (top, bottom, left, right, classic) can be changed in both pause menus as well, not only in the lobby
+- The figure that crouches or lies down no longer covers the D-pad: it stands left of it, above the name of the weapon
 - Buttons have the size they have on the consoles, measured in the fonts of the PS3 version. The round Xbox buttons are as large as the PlayStation ones
 - The D-pad stands inside the arc at the ammo in every layout (one above the other it was far to the left of it), with the items as large and as close to it as on the console
 - Classic view: ammo, arc, D-pad and "Press and hold .. for .." are as large and in the same place as in a video of the console
