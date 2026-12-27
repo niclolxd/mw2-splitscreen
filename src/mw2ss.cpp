@@ -2049,6 +2049,9 @@ void second_ear_off() {
   g_ear2 = false;
 }
 void second_ear(int ent, uintptr_t pos, uintptr_t axis, float* vel) {
+#ifdef MW2SS_TEST
+  if (g_try & 256) return second_ear_off();  // "!try 256": player 1 hears alone, as in the game
+#endif
   at<int>(0x141a28fd4) = 40000;  // radius, squared as a whole number by the game
   reinterpret_cast<void (*)(int, int, uintptr_t, uintptr_t, float*)>(va(0x14023db90))(1, ent, pos, axis, vel);
   g_ear2 = true;
@@ -2725,6 +2728,15 @@ void hook_entity_anims(uintptr_t object, uint8_t notify) {  // the animations mo
 void hook_listener(int lc, int ent, uintptr_t pos, uintptr_t axis, float* vel) {
   if (g_inP2) return second_ear(ent, pos, axis, vel);
   reinterpret_cast<void (*)(int, int, uintptr_t, uintptr_t, float*)>(va(0x14023db90))(lc, ent, pos, axis, vel);
+}
+// Scripts wait for a spoken line to end. How long it takes is told to the server ("sl"), in co-op by the one of the two computers the
+// line belongs to. Here is only one: a line of the other's was never told, and every line of the radio after it waited for good.
+void hook_sound_length(uint64_t line, uint16_t ms, int always, int whose) {  // calls of 0x1400a91e0
+#ifdef MW2SS_TEST
+  static int told = 0;
+  if (told < 200) told++, logf("sound length: %d, %d ms, always %d, whose %d%s", int(line), ms, always, whose, whose && !always ? " (was not told)" : "");
+#endif
+  reinterpret_cast<void (*)(uint64_t, uint16_t, int, int)>(va(0x1400a91e0))(line, ms, g_local ? 1 : always, whose);
 }
 void hook_reverb_off(int channel, int fade) {
   if (!g_inP2) reinterpret_cast<void (*)(int, int)>(va(0x1402381a0))(channel, fade);
@@ -3643,6 +3655,7 @@ bool install_player2() {
   for (const uintptr_t s : {0x140230f77ull, 0x1402343b3ull}) put(s, 0x1402349a0, hook_server_step<0x1402349a0>);
   put(0x1400af7fd, 0x14008ba40, hook_dpad);
   put(0x1400af128, 0x1400addf0, hook_stance);
+  for (const uintptr_t s : {0x1400b5be6ull, 0x140237905ull, 0x1402379c5ull, 0x140239a56ull, 0x14023b117ull}) put(s, 0x1400a91e0, hook_sound_length);
   for (const uintptr_t s : {0x1400af864ull}) put(s, 0x14008b5a0, hook_dpad_slot);
   for (const uintptr_t s : {0x1400bcc5aull}) put(s, 0x140233de0, hook_server_ahead);
   put(0x1400bcc65, 0x1400d5130, hook_card_wait);
