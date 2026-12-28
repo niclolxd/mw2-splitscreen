@@ -308,7 +308,14 @@ void hook_scene(Refdef* r) {  // 0x140094257: the end of 0x1400941b0
   r->x = was.x + half.x, r->y = was.y + half.y, r->w = half.w, r->h = half.h;
   r->tanX = was.tanX * wider * float(r->w) / float(was.w);
   r->tanY = was.tanY * wider * float(r->h) / float(was.h);
+  // While somebody looks through a scope the game draws the world only inside the scope's square, in the middle of the whole screen: beside each other each
+  // half lost the outer part of its scope. The square is as high as the half there, so wider than it: the half itself.
+  int* const box = reinterpret_cast<int*>(r) + 0x11c2;  // x, y, w, h, then whether it counts (0x140099d60)
+  int boxWas[4];
+  memcpy(boxWas, box, sizeof boxWas);
+  if (side_by_side() && *reinterpret_cast<const uint8_t*>(box + 4)) box[0] = r->x, box[1] = r->y, box[2] = r->w, box[3] = r->h;
   render_half(r);
+  memcpy(box, boxWas, sizeof boxWas);
   *r = was;
 }
 // It also begins the frame of the renderer, which empties all lists: only for the first half, or the first half's things are gone
