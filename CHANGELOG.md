@@ -1,5 +1,9 @@
 # Changes
 
+## Not released yet
+
+- The crosshair turns green over the other player, for both, as far as the gun reaches. The game itself does that for its own soldiers only. Seen in all three layouts, close up; not tried from far away or through a wall
+
 ## v0.4.0 (2026-12-28)
 
 - **Turning with the stick and the aim assist follow the rules and numbers of the console game**, for both players (`src/aim.h`): slower turning while an enemy is near the crosshair and in the gun's range, the view following

@@ -2915,6 +2915,26 @@ void hook_hud_text(int lc, char* text, const int* elem, float* layout) {  // 0x1
   }
   reinterpret_cast<void (*)(int, char*, const int*, float*)>(va(0x1400a39c0))(lc, text, elem, layout);
 }
+// The crosshair turns green over a friend, but the game marks only its own soldiers as friends (0x1401ac6d0 asks for a flag players
+// do not have), never the other player. The mark itself also forbids shooting close to a friend, so it stays as it is: only the
+// colour changes. What each crosshair is on comes from the game's own look, on every server frame.
+bool g_onPartner[2] = {};
+void hook_look_trace(float* trace, const float* from, const float* to, uint32_t self, uint32_t mask, void* parts) {  // 0x1401ac802
+  reinterpret_cast<void (*)(float*, const float*, const float*, uint32_t, uint32_t, void*)>(va(0x140171930))(trace, from, to, self, mask, parts);
+  const uint32_t me = self & 0xffff;
+  if (me > 1) return;
+  g_onPartner[me] = false;
+  if (!g_local || !at<uintptr_t>(0x140d96e70) || reinterpret_cast<uint16_t (*)(void*)>(va(0x1401f81b0))(trace) != 1 - me) return;
+  const int w = mem<int>(server_ps(int(me)), 0x2b4);
+  const uintptr_t def = w ? reinterpret_cast<uintptr_t (*)(int)>(va(0x140085850))(w) : 0;
+  if (!def) return;
+  const float dx = to[0] - from[0], dy = to[1] - from[1], dz = to[2] - from[2];
+  g_onPartner[me] = trace[0] * sqrtf(dx * dx + dy * dy + dz * dz) < mem<float>(def, 0x438);  // as far as the gun reaches: the rule for red over an enemy
+}
+void hook_crosshair_colour(int lc, float alpha, float* rgba) {  // three places in 0x140098e30
+  reinterpret_cast<void (*)(int, float, float*)>(va(0x140098840))(lc, alpha, rgba);
+  if (g_split && g_onPartner[g_pass & 1]) rgba[0] = 0.25f, rgba[1] = 1.f, rgba[2] = 0.25f;
+}
 // Crosshair with the scope (480 units high: exactly the half), and the grenade arrows around it.
 template <uintptr_t Fn> void hook_hud_centre(int lc) {
   if (g_split) hud_place(1.f);
@@ -3756,6 +3776,8 @@ bool install_player2() {
   put(0x1400a3f2f, 0x1400a39c0, hook_hud_text);
   put(0x140093f71, 0x140098e30, hook_hud_centre<0x140098e30>);
   put(0x140093f78, 0x140098280, hook_hud_centre<0x140098280>);
+  put(0x1401ac802, 0x140171930, hook_look_trace);
+  for (const uintptr_t site : {0x140098f99ull, 0x1400990bbull, 0x14009918full}) put(site, 0x140098840, hook_crosshair_colour);
   put(0x1402551a3, 0x1400cb4f0, hook_messages);
   put(0x1400a9719, 0x1400ca810, hook_subtitle);
   for (const uintptr_t s : {0x14009356full, 0x1400acc7dull, 0x1400b241eull, 0x1400b2ed0ull, 0x1400bcf88ull, 0x1400bf066ull, 0x1400bf333ull,
