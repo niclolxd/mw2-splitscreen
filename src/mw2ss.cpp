@@ -636,7 +636,7 @@ uintptr_t p2_ps() {  // real address, 0 while there is no player 2
 bool online_coop() { return !g_local && at<uint8_t>(0x14052fb5c); }  // with a friend, through the game's own lobby
 bool game_menu_input() { return at<uint32_t>(0x140533cb0) & 0x11; }  // 0x10 a menu, 1 the console
 // Player 2's own pause menu, in the lower half. It pauses the game for both.
-enum { M_RESUME, M_SENS, M_INVERT, M_ASSIST, M_FOV, M_HUD, M_VIEW, M_RUMBLE, M_RESTART, M_QUIT, M_COUNT };
+enum { M_RESUME, M_SENS, M_INVERT, M_ASSIST, M_FOV, M_HUD, M_LAYOUT, M_VIEW, M_RUMBLE, M_RESTART, M_QUIT, M_COUNT };
 struct P2Menu {
   bool open = false, confirm = false;  // confirm: restart or quit chosen, waiting for A (yes) or B (no)
   int item = 0, stick = 0;             // stick: the last direction, so that one push is one step
@@ -2345,6 +2345,8 @@ void hook_menu(int lc) {  // 0x1400d590f: would go into the list of the lower ha
 void ui_rect(float x, float y, float w, float h, const float* rgba);
 bool fov_preview();
 void fov_bar_draw();
+void page_draw();
+bool page_open();
 void draw_said();
 void end_stats_draw();
 void classic_frame() {  // black around the two pictures
@@ -2365,7 +2367,7 @@ void hook_after_halves() {  // 0x1400d5934: from here on things are drawn over t
   }
   if (g_menuLate && fov_preview()) {  // the menu is away for a moment: the players see what they change
     g_menuLate = false;
-    fov_bar_draw();
+    page_open() ? page_draw() : fov_bar_draw();
     return;
   }
   if (!g_menuLate) return p2_menu_draw();
@@ -2921,7 +2923,7 @@ void hook_dpad_slot(int lc, float* rect, float x, float y, uint64_t slot, uint64
   const float inch = float(at<int>(0x140548c00)) / 1080;
   const float line = inch / p[0] / (classic() ? 1.f : 1.2f), kArm = 32 * line, kPic = 54 * line;  // one of these lines in units
   // the middle of the cross, from the middle of the bottom edge
-  const float kX = (p[8] / 2 - (!classic() ? 106 : half_on_screen(g_pass).y ? 173 : 108) * inch) / p[0], kY = -(classic() ? 65 : 55) * inch / p[1];  // inside the arc of the compass
+  const float kX = (p[8] / 2 - (classic() ? 108 : 106) * inch) / p[0], kY = -(classic() ? 65 : 55) * inch / p[1];  // inside the arc of the compass
   const int n = int(slot & 3);  // up, down, left, right
   float r[5];
   memcpy(r, rect, sizeof r);
@@ -2957,7 +2959,7 @@ void hook_stance(int lc, const float* rect, uint64_t rgba, uint64_t font, uint64
   if (g_split && g_pads[g_inP2 ? 1 : 0].on) {
     const float* const p = &at<float>(0x1405e0c60);
     const float inch = float(at<int>(0x140548c00)) / 1080, line = inch / p[0] / (classic() ? 1.f : 1.2f);  // as for the d-pad
-    r[0] = (p[8] / 2 - (!classic() ? 106 : half_on_screen(g_pass).y ? 173 : 108) * inch) / p[0] - 115 * line - fabsf(r[2]) / 2;  // less than nothing: the picture is mirrored
+    r[0] = (p[8] / 2 - (classic() ? 108 : 106) * inch) / p[0] - 115 * line - fabsf(r[2]) / 2;  // less than nothing: the picture is mirrored
     r[1] = -(classic() ? 65 : 55) * inch / p[1] - 92 * line - fabsf(r[3]) / 2;
     reinterpret_cast<uint8_t*>(r)[0x10] = 2, reinterpret_cast<uint8_t*>(r)[0x11] = 3;
   }
@@ -3246,8 +3248,12 @@ bool settings_up() {  // not in the options or the question before quitting
   const uintptr_t m = top_menu();
   return m && !strcmp(menu_name(m), "pausedmenu");
 }
+struct { bool open = false; int row = 0; } g_page;  // "SPLIT-SCREEN"
 DWORD g_fovAt = 0;  // when the view was last changed in player 1's pause menu
+bool page_open() { return g_page.open; }
 bool fov_preview() {
+  if (g_page.open && (!g_local || !settings_up())) g_page.open = false;
+  if (g_page.open) return true;
   if (g_fovAt && (tick() - g_fovAt > 1500 || !settings_up())) g_fovAt = 0;
   return g_fovAt != 0;
 }
@@ -3256,10 +3262,63 @@ void hud_step(int by);
 int hud_shown();
 void place_step(int by);
 const char* const kPlaceNames[] = {"TOP", "BOTTOM", "LEFT", "RIGHT", "CLASSIC, TOP", "CLASSIC, BOTTOM"};
+// The two choices as in the World at War mod: how the screen is shared, and which part is player 1's.
+const char* layout_name() { return g_place >= 4 ? "CLASSIC" : g_place >= 2 ? "SIDE BY SIDE" : "TOP AND BOTTOM"; }
+const char* side_name() { return g_place == 2 ? "LEFT" : g_place == 3 ? "RIGHT" : g_place & 1 ? "BOTTOM" : "TOP"; }
+void layout_step(int by) { g_place = (g_place / 2 + by + 3) % 3 * 2 + (g_place & 1), settings_save(); }
+void side_step() { g_place ^= 1, settings_save(); }
+constexpr char kPageEntry[] = "so_split_page";
+uintptr_t menu_item(uintptr_t menu, int i);
+int menu_items(uintptr_t menu);
+const char* item_name(uintptr_t item);
+// The entry stands under "Quit", as a copy of it with another text. Without split screen the menu gets its own list back.
+void pause_entry() {
+  alignas(16) static uint8_t entry[0x1e8];
+  static uintptr_t items[40], menuOf = 0, was = 0;
+  const uintptr_t m = top_menu();
+  if (!m || strcmp(menu_name(m), "pausedmenu")) return;
+  const bool there = m == menuOf && mem<uintptr_t>(m, 0x168) == reinterpret_cast<uintptr_t>(items);
+  if (there == g_local) return;
+  if (there) {
+    mem<uintptr_t>(m, 0x168) = was;
+    mem<int>(m, 0xbc)--;
+    if (mem<int>(m, 0xc4) >= mem<int>(m, 0xbc)) mem<int>(m, 0xc4) = -1;
+    return;
+  }
+  const int count = menu_items(m);
+  uintptr_t quit = 0;
+  for (int i = 0; i < count; i++)
+    if (!strcmp(item_name(menu_item(m, i)), "arcade_quit")) quit = menu_item(m, i);
+  if (!quit || count >= 39) return;
+  memcpy(entry, reinterpret_cast<void*>(quit), sizeof entry);
+  const uintptr_t e = reinterpret_cast<uintptr_t>(entry);
+  const float height = mem<float>(quit, 0x1c + 12);
+  mem<const char*>(e, 0) = kPageEntry;
+  mem<const char*>(e, 0xf0) = "Split-Screen";
+  mem<float>(e, 0x1c + 4) += height;  // as in add_split_button
+  mem<float>(e, 8 + 4) += height;
+  mem<uint32_t>(e, 0x50) &= ~3u;
+  mem<uint64_t>(e, 0xb8) = 0;
+  struct Formula { int what; const void* how; };  // worked out in every picture: 1 is the height on the screen, the others are colours
+  static Formula kept[16];
+  const auto* formulas = mem<const Formula*>(e, 0x198);
+  int n = 0;
+  for (int i = 0; formulas && i < mem<int>(e, 0x194) && n < 16; i++)
+    if (formulas[i].what != 1) kept[n++] = formulas[i];
+  mem<int>(e, 0x194) = n;
+  mem<const Formula*>(e, 0x198) = kept;
+  was = mem<uintptr_t>(m, 0x168), menuOf = m;
+  for (int i = 0; i < count; i++) items[i] = menu_item(m, i);
+  items[count] = e;
+  mem<uintptr_t>(m, 0x168) = reinterpret_cast<uintptr_t>(items);
+  mem<int>(m, 0xbc) = count + 1;
+  logf("split-screen entry in the pause menu");
+}
 void settings_input() {  // once per picture; these buttons do nothing in the game's menus
+  pause_entry();
   static WORD was[2] = {};
   bool changed = false;
-  const bool up = settings_up();
+  const bool up = settings_up() && !g_page.open;
   for (int i = 0; i < 2; i++) {
     Pad& p = g_pads[i];
     const WORD down = p.now.buttons & ~was[i];
@@ -3275,7 +3334,6 @@ void settings_input() {  // once per picture; these buttons do nothing in the ga
     if (down & X_X) p.invert = !p.invert, changed = true;
     if (down & X_BACK) g_rumble[i] = !g_rumble[i], changed = true;
     if (const int size = (down & X_R3) ? 1 : (down & X_L3) ? -1 : 0) hud_step(size), g_fovAt = tick(), changed = true;
-    if (const int by = (down & X_RIGHT) ? 1 : (down & X_LEFT) ? -1 : 0) place_step(by), g_fovAt = tick();
   }
   if (changed) settings_save();
 }
@@ -3320,7 +3378,8 @@ void p2_menu_input(Pad& p) {
     case M_SENS: if (p.sens + dx >= 1 && p.sens + dx <= 10) p.sens += dx; break;
     case M_FOV: fov_step(p, dx); break;
     case M_HUD: hud_step(dx); break;
-    case M_VIEW: if (a || dx) place_step(dx < 0 ? -1 : 1); break;
+    case M_LAYOUT: if (a || dx) layout_step(dx < 0 ? -1 : 1); break;
+    case M_VIEW: if (a || dx) side_step(); break;
     case M_RUMBLE: if (a || dx) g_rumble[1] = !g_rumble[1]; break;
     case M_INVERT: if (a || dx) p.invert = !p.invert; break;
     case M_ASSIST: if (a || dx) p.assist = !p.assist; break;
@@ -3381,11 +3440,11 @@ void p2_menu_draw() {  // looks like the one of the MW3 mod
   ui_rect(float(half.x), y0, float(half.w), hh, dim);
   const float w = W * 0.32f, x = float(half.x) + (float(half.w) - w) / 2;
   ui_text("PLAYER 2 - PAUSED", x, top + 62 * k, 0.55f * k, white);
-  static const char* const names[M_COUNT] = {"RESUME", "LOOK SENSITIVITY", "INVERT LOOK", "AIM ASSIST", "FIELD OF VIEW", "HUD SIZE (BOTH)", "PLAYER 1'S HALF", "RUMBLE", "RESTART MISSION", "QUIT MISSION"};
+  static const char* const names[M_COUNT] = {"RESUME", "LOOK SENSITIVITY", "INVERT LOOK", "AIM ASSIST", "FIELD OF VIEW", "HUD SIZE (BOTH)", "SCREEN LAYOUT", "PLAYER 1 POSITION", "RUMBLE", "RESTART MISSION", "QUIT MISSION"};
   for (int i = 0; i < M_COUNT; i++) {
-    const float y = top + (92 + 24 * i) * k;
+    const float y = top + (92 + 22 * i) * k;
     const bool sel = i == g_p2Menu.item;
-    if (sel) ui_rect(x - 10 * k, y - (line_in(0, 24, 0.38f)) * k, w + 20 * k, 24 * k, bar);
+    if (sel) ui_rect(x - 10 * k, y - (line_in(0, 22, 0.38f)) * k, w + 20 * k, 22 * k, bar);
     ui_text(sel && g_p2Menu.confirm ? (i == M_QUIT ? "QUIT FOR BOTH PLAYERS?" : "RESTART FOR BOTH PLAYERS?") : names[i], x, y, 0.38f * k, sel ? white : grey);
     char v[16] = "";
     if (i == M_SENS) snprintf(v, sizeof v, "%d", p.sens);
@@ -3394,13 +3453,14 @@ void p2_menu_draw() {  // looks like the one of the MW3 mod
     if (i == M_HUD) snprintf(v, sizeof v, "%d", hud_shown());
     if (i == M_INVERT) snprintf(v, sizeof v, "%s", p.invert ? "ON" : "OFF");
     if (i == M_ASSIST) snprintf(v, sizeof v, "%s", p.assist ? "ON" : "OFF");
-    if (i == M_VIEW) snprintf(v, sizeof v, "%s", kPlaceNames[g_place]);
+    if (i == M_LAYOUT) snprintf(v, sizeof v, "%s", layout_name());
+    if (i == M_VIEW) snprintf(v, sizeof v, "%s", side_name());
     if (v[0]) ui_text(v, fminf(x + w - 50 * k, x + w - ui_width(v, 0.38f * k)), y, 0.38f * k, sel ? white : grey);
   }
   const bool ps = is_ps(p);
   char h[80];
   snprintf(h, sizeof h, g_p2Menu.confirm ? "%s YES    %s NO" : "%s SELECT    %s BACK", button_mark("A", ps), button_mark("B", ps));
-  ui_text(h, x, top + 328 * k, 0.28f * k, hint);
+  ui_text(h, x, top + 338 * k, 0.28f * k, hint);
   const Half other = half_on_screen(0);
   const char* const told = "PLAYER 2 PAUSED THE GAME";
   ui_text(told, float(other.x) + (float(other.w) - ui_width(told, 0.32f * k)) / 2, side_by_side() ? float(other.h) / 2 : float(other.y + other.h) - 24 * k, 0.32f * k, white);
@@ -3471,10 +3531,7 @@ void end_p2_draw() {
 void settings_draw() {  // over the pause menu, at the bottom of the screen
   if (!settings_up()) return;
   const float k = at<int>(0x140548c00) / 720.f, white[4] = {1, 1, 1, 0.9f}, back[4] = {0, 0, 0, 0.55f};
-  ui_rect(30 * k, 609 * k, 1130 * k, 89 * k, back);
-  char where[80];
-  snprintf(where, sizeof where, "D-PAD LEFT, RIGHT:  player 1's half  < %s >", kPlaceNames[g_place]);
-  ui_text(where, 44 * k, 633 * k, 0.36f * k, white);
+  ui_rect(30 * k, 636 * k, 1130 * k, 62 * k, back);
   for (int i = 0; i < 2; i++) {
     const Pad& p = g_pads[i];
     const bool ps = is_ps(p);
@@ -3490,6 +3547,41 @@ void settings_draw() {  // over the pause menu, at the bottom of the screen
   }
 }
 
+// ---- "SPLIT-SCREEN" in the pause menu: a page of its own; behind it both halves show at once what is chosen ----
+enum { PG_LAYOUT, PG_SIDE, PG_HUD, PG_BACK, PG_COUNT };
+void page_key(int key) {  // the keys of the menus; a controller's buttons come as such
+  if (key == 0x1b) return void(g_page.open = false);
+  if (key == 0x9a || key == 0x9b) g_page.row = (g_page.row + (key == 0x9a ? PG_COUNT - 1 : 1)) % PG_COUNT;
+  const bool enter = key == 0xd || key == 0xbf;
+  const int by = key == 0x9c ? -1 : key == 0x9d || enter ? 1 : 0;
+  if (!by) return;
+  if (g_page.row == PG_LAYOUT) layout_step(by);
+  if (g_page.row == PG_SIDE) side_step();
+  if (g_page.row == PG_HUD && !enter) hud_step(by), settings_save();
+  if (g_page.row == PG_BACK && enter) g_page.open = false;
+}
+void page_draw() {
+  const float k = float(at<int>(0x140548c00)) / 720.f, W = float(at<int>(0x140548bfc)), w = 470 * k, x = (W - w) / 2, y = 246 * k;
+  const float back[4] = {0.03f, 0.04f, 0.04f, 0.86f}, bar[4] = {1, 1, 1, 0.16f}, white[4] = {1, 1, 1, 1}, grey[4] = {0.65f, 0.65f, 0.65f, 1};
+  ui_rect(x, y, w, 212 * k, back);
+  ui_text("SPLIT-SCREEN", x + 20 * k, y + 40 * k, 0.55f * k, white);
+  for (int i = 0; i < PG_COUNT; i++) {
+    static const char* const names[] = {"SCREEN LAYOUT", "PLAYER 1 POSITION", "HUD SIZE", "BACK"};
+    const float at = y + (78 + 28 * i) * k;
+    const bool on = i == g_page.row;
+    if (on) ui_rect(x + 10 * k, at - line_in(0, 28, 0.42f) * k, w - 20 * k, 28 * k, bar);
+    ui_text(names[i], x + 20 * k, at, 0.42f * k, on ? white : grey);
+    char v[40] = "";
+    if (i == PG_HUD) snprintf(v, sizeof v, "< %d >", hud_shown());
+    else if (i != PG_BACK) snprintf(v, sizeof v, "< %s >", i == PG_LAYOUT ? layout_name() : side_name());
+    if (v[0]) ui_text(v, x + w - 20 * k - ui_width(v, 0.42f * k), at, 0.42f * k, on ? white : grey);
+  }
+  char h[120];
+  const bool ps = is_ps(g_pads[g_pads[0].on ? 0 : 1]);
+  if (g_pads[0].on || g_pads[1].on) snprintf(h, sizeof h, "%s %s CHANGE    %s BACK", button_mark("D-PAD LEFT", ps), button_mark("D-PAD RIGHT", ps), button_mark("B", ps));
+  else snprintf(h, sizeof h, "ARROW KEYS: CHANGE    ESC: BACK");
+  ui_text(h, x + 20 * k, y + 196 * k, 0.32f * k, grey);
+}
 void fov_bar_draw() {  // in each half, instead of the pause menu
   const float k = float(at<int>(0x140548c00)) / 720.f, size = 0.4f * k;
   const float white[4] = {1, 1, 1, 0.95f}, back[4] = {0, 0, 0, 0.55f};
@@ -4331,6 +4423,17 @@ void end_screen_frame() {  // once per picture
 void hook_menu_key(int lc, int key, int down) {  // calls of 0x14024c540
   if (key == 0x1b && at<int>(0x140533cb8) == 6 && end_screen_up()) return;
   if (at<int>(0x140533cb8) <= 1 && lobby_catches(key, down)) return;
+  if (g_page.open) {
+    if (down) page_key(key);
+    return;
+  }
+  if (down && g_local && settings_up() && (key == 0xd || key == 0xbf || key == 200) && !strcmp(menu_focus(top_menu()), kPageEntry)) {
+    const uintptr_t item = menu_item(top_menu(), mem<int>(top_menu(), 0xc4));
+    if (key == 200 && !reinterpret_cast<int (*)(int, uintptr_t, float, float)>(va(0x14025ab90))(0, item + 8, at<float>(kUi + 0x10), at<float>(kUi + 0x14))) return;
+    g_page.open = true, g_page.row = 0;
+    logf("split-screen page");
+    return;
+  }
   reinterpret_cast<void (*)(int, int, int)>(va(0x14024c540))(lc, key, down);
 }
 

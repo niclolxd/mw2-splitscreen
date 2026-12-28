@@ -2,12 +2,13 @@
 
 ## Not released yet
 
+- **Split-Screen in player 1's pause menu**: classic, left and right or top and bottom, and who has which side, seen at once. It has a line of its own below Quit; playing alone the menu is unchanged
 - **All Special Ops missions can be chosen from the start.** Bravo, Charlie, Delta and Echo needed 4, 8, 20 and 40 stars; now none. Stars, best times and the saved progress stay as they are.
   Tried by locking the groups on purpose: the same presses that were refused then open all four; an Echo mission was started for two
 - Side by side, both scopes were cut: the game draws the world only in a square in the middle of the whole screen while somebody aims through a scope, so each half lost its outer part. Each half has its own now (tried with a sniper rifle: either player alone and both at once; thermal scopes not tried)
 - The setup asks how the game shall start with the mod: with Play in Steam (it sets the launch option itself, launch options of your own stay), with an icon of its own, or both; run again it changes that, and uninstalling takes it back.
   On Linux everything is inside the installer now, nothing is downloaded. Not tried: closing Steam from the setup on Windows, and starting the game from the new icon on Linux
-- Player 1's half (top, bottom, left, right, classic) can be changed in both pause menus as well, not only in the lobby
+- Player 1's half can be changed in player 2's pause menu as well (rows for the layout and the position)
 - The figure that crouches or lies down no longer covers the D-pad: it stands left of it, above the name of the weapon
 - The radio no longer falls silent for the whole mission after its first line: in Wardriving headquarters and Honey Badger speak again, and he answers when a target is marked by either player
 - Enemies near player 2 alone shout and call out as well; the game only measured the distance to player 1
