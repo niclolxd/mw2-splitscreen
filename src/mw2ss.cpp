@@ -1,6 +1,7 @@
 // mw2ss.dll: split screen for the Special Ops missions of Modern Warfare 2 (2009), iw4sp.exe 64 bit (Steam).
 // First step: a frame hook with test commands, and the game's 3D view drawn twice.
 #include <string>
+#include <vector>
 #include <windows.h>
 #include <d3d9.h>
 #include <objbase.h>
@@ -4333,6 +4334,31 @@ void hook_menu_key(int lc, int key, int down) {  // calls of 0x14024c540
   reinterpret_cast<void (*)(int, int, int)>(va(0x14024c540))(lc, key, down);
 }
 
+// Bravo to Echo open with 4, 8, 20 and 40 stars; two friends on a new PC could only choose from the first five missions. The menus compare the stars with a
+// table of the game (row: group, column 5: stars needed): there every group gets what Alpha has, 0. Stars, best times and what is saved stay as they are.
+void open_all_groups() {
+  struct Cell { const char* text; int hash; };
+  struct Table { const char* name; int columns, rows; Cell* cells; }* t = nullptr;
+  reinterpret_cast<void (*)(const char*, Table**)>(va(0x14026b0e0))("sp/specopstable.csv", &t);
+  if (!t || !t->cells || t->columns < 6) return;
+  auto cell = [&](int row, int column) -> Cell& { return t->cells[row * t->columns + column]; };
+  auto row_of = [&](const char* group) {
+    for (int r = 0; r < t->rows; r++)
+      if (cell(r, 1).text && !strcmp(cell(r, 1).text, group)) return r;
+    return -1;
+  };
+  const int alpha = row_of("so_alpha");
+  if (alpha < 0 || !cell(alpha, 5).text || strcmp(cell(alpha, 5).text, "0")) return;  // not the table we know
+  Cell none = cell(alpha, 5);
+#ifdef MW2SS_TEST
+  if (g_try & 512) none.text = "99";  // to see them locked
+#endif
+  int opened = 0;
+  for (const char* group : {"so_bravo", "so_charlie", "so_delta", "so_echo"})
+    if (const int r = row_of(group); r >= 0 && cell(r, 5).text && strcmp(cell(r, 5).text, none.text)) cell(r, 5) = none, opened++;
+  if (opened) logf("groups of missions: %d now need %s stars", opened, none.text);
+}
+
 void lobby_frame() {  // once per picture, before the controllers are read
   Lobby& l = g_lobby;
   if (g_local || at<int>(0x140533cb8) > 1) return;
@@ -4350,6 +4376,8 @@ void lobby_frame() {  // once per picture, before the controllers are read
     l.ready[1] = false;
   }
   if (!strcmp(last, "main_specops")) add_split_button(top);
+  static uint32_t looked = 0;
+  if ((!strcmp(last, "main_specops") || !strcmp(last, "levels_challenge") || !strncmp(last, "coop_", 5)) && GetTickCount() - looked > 200) looked = GetTickCount(), open_all_groups();
   const bool page = lobby_page(), two = page || (l.on && !strcmp(last, "levels_challenge"));
   if (two != g_p2Wanted || (!two && (g_p1Keyboard || g_pads[1].slot >= 0))) {  // player 2 has a controller only while there is a player 2
     g_p2Wanted = two;
@@ -4535,6 +4563,83 @@ bool install_lobby() {
 
 // ---- frame hook and test commands ----
 #ifdef MW2SS_TEST
+// "!walk MENU MENU ...": opens each menu, goes through it with player 1's (simulated) controller alone, and tells which rows it never came to and
+// whether B leaves it.
+struct { char list[2000]; char menu[64]; int step = 0, moves = 0, dir = 0; DWORD at = 0; std::vector<int> seen; } g_walk;
+void walk_frame() {
+  auto& w = g_walk;
+  const DWORD t = GetTickCount();
+  if (w.at && int(t - w.at) < 0) return;
+  const uintptr_t m = top_menu();
+  const char* name = m ? *reinterpret_cast<const char* const*>(m + 0) : "";
+  if (!name) name = "";
+  if (w.step == 0) {
+    if (!w.list[0]) return;
+    if (name[0] && strcmp(name, "main_selection") && strcmp(name, "main_specops") && w.moves++ < 12) {  // what the last one left open
+      char line[100];
+      snprintf(line, sizeof line, "closemenu %s\n", name);
+      reinterpret_cast<void (*)(int, int, const char*)>(va(0x1401ef150))(0, 0, line);
+      w.at = t + 150;
+      return;
+    }
+    char* sp = strchr(w.list, ' ');
+    if (sp) *sp = 0;
+    snprintf(w.menu, sizeof w.menu, "%s", w.list);
+    if (sp) memmove(w.list, sp + 1, strlen(sp + 1) + 1); else w.list[0] = 0;
+    if (!w.menu[0]) return;
+    char line[100];
+    snprintf(line, sizeof line, "openmenu %s\n", w.menu);
+    reinterpret_cast<void (*)(int, int, const char*)>(va(0x1401ef150))(0, 0, line);
+    w.step = 1, w.moves = w.dir = 0, w.seen.clear(), w.at = t + 1300;
+    return;
+  }
+  const int cur = m ? *reinterpret_cast<int*>(m + 0xc4) : -1;
+  if (w.step == 1) {
+    if (strcmp(name, w.menu)) { logf("WALK %s: did not open (\"%s\" is there)", w.menu, name); w.step = 0; return; }
+    if (std::find(w.seen.begin(), w.seen.end(), cur) == w.seen.end()) w.seen.push_back(cur), w.moves = 0;
+    else w.moves++;
+    if (w.moves > 2) w.moves = 0, w.dir++;  // round: down, then up
+    if (w.dir < 2 && w.seen.size() < 90) {
+      static const WORD kDir[] = {X_DOWN, X_UP};
+      g_fake[0] = {true, {0, kDir[w.dir]}, (GetTickCount() + 60) | 1};
+      w.at = t + 130;
+      return;
+    }
+    const int n = *reinterpret_cast<int*>(m + 0xbc);
+    uintptr_t* items = *reinterpret_cast<uintptr_t**>(m + 0x168);
+    auto rect = [&](int i) { return reinterpret_cast<float*>(items[i] + 8); };
+    std::string got, lost, keys;
+    auto list = [&](uintptr_t k) {
+      for (int left = 40; k && left; k = *reinterpret_cast<uintptr_t*>(k + 16), left--) keys += " " + std::to_string(*reinterpret_cast<int*>(k)) + (*reinterpret_cast<int*>(k) > 32 && *reinterpret_cast<int*>(k) < 127 ? std::string("=") + char(*reinterpret_cast<int*>(k)) : "");
+    };
+    list(*reinterpret_cast<uintptr_t*>(m + 0x100));
+    for (int i = 0; i < n; i++)
+      if (items[i] && *reinterpret_cast<uintptr_t*>(items[i] + 0x158) && reinterpret_cast<uintptr_t (*)(int, uintptr_t)>(va(0x14025d530))(0, items[i])) keys += " [" + std::to_string(i) + "]", list(*reinterpret_cast<uintptr_t*>(items[i] + 0x158));
+    if (!keys.empty()) logf("WALK %s KEYS:%.500s", w.menu, keys.c_str());
+    for (int i : w.seen)
+      if (i >= 0 && i < n) got += std::string(" ") + std::to_string(i) + ":" + (*reinterpret_cast<const char**>(items[i]) ? *reinterpret_cast<const char**>(items[i]) : "-");
+    for (int i = 0; i < n; i++) {
+      if (!items[i] || !reinterpret_cast<uintptr_t (*)(int, uintptr_t)>(va(0x14025d160))(0, items[i])) continue;
+      bool ok = false;
+      for (int k : w.seen) ok = ok || (k >= 0 && k < n && (k == i || (fabsf(rect(k)[0] - rect(i)[0]) < 2 && fabsf(rect(k)[1] - rect(i)[1]) < 2)));
+      char one[160];
+      snprintf(one, sizeof one, " %d:%s(type %d at %.0f %.0f, %.0f x %.0f)", i, *reinterpret_cast<const char**>(items[i]) ? *reinterpret_cast<const char**>(items[i]) : "-", *reinterpret_cast<int*>(items[i] + 0xc4), rect(i)[0], rect(i)[1], rect(i)[2], rect(i)[3]);
+      if (!ok) lost += one;
+    }
+    logf("WALK %s: %d rows:%.700s", w.menu, int(w.seen.size()), got.c_str());
+    if (!lost.empty()) logf("WALK %s NOT REACHED:%.900s", w.menu, lost.c_str());
+    g_fake[0] = {true, {0, X_B}, (GetTickCount() + 60) | 1};
+    w.step = 2, w.at = t + 500;
+    return;
+  }
+  if (!strcmp(name, w.menu)) {
+    logf("WALK %s: B does not leave it", w.menu);
+    char line[100];
+    snprintf(line, sizeof line, "closemenu %s\n", w.menu);
+    reinterpret_cast<void (*)(int, int, const char*)>(va(0x1401ef150))(0, 0, line);
+  }
+  w.step = 0, w.at = t + 200;
+}
 void run_line(char* line) {
   logf("command: %s", line);
   if (!strncmp(line, "!views ", 7)) {
@@ -4581,6 +4686,18 @@ void run_line(char* line) {
     g_aimPlayer = p, g_aimUntil = GetTickCount() + ms;
   } else if (!strcmp(line, "!limits")) {
     tell_limits();
+  } else if (!strncmp(line, "!walk ", 6)) {
+    snprintf(g_walk.list + strlen(g_walk.list), sizeof g_walk.list - strlen(g_walk.list), "%s%s", g_walk.list[0] ? " " : "", line + 6);
+  } else if (!strncmp(line, "!table ", 7)) {  // a table of the game, row by row
+    struct Cell { const char* text; int hash; };
+    struct Table { const char* name; int columns, rows; Cell* cells; }* t = nullptr;
+    reinterpret_cast<void (*)(const char*, Table**)>(va(0x14026b0e0))(line + 7, &t);
+    logf("table %s: %d columns, %d rows", line + 7, t ? t->columns : -1, t ? t->rows : -1);
+    for (int r = 0; t && r < t->rows; r++) {
+      std::string row;
+      for (int c = 0; c < t->columns; c++) row += std::string(c ? " | " : "") + (t->cells[r * t->columns + c].text ? t->cells[r * t->columns + c].text : "");
+      logf("  %d: %.300s", r, row.c_str());
+    }
   } else if (!strcmp(line, "!hudmenus")) {
     for (int i = 0; i < at<int>(kHudMenus + 0x1438); i++)
       if (const uintptr_t m = at<uintptr_t>(kHudMenus + 0x38 + i * 8); m && (mem<int>(m, 0x50) & 4)) logf("hud menu %d %s%s, flags %x %x", i, mem<const char*>(m, 0) ? mem<const char*>(m, 0) : "-", menu_is_open(m) ? " (open)" : "", mem<int>(m, 0x4c), mem<int>(m, 0x50));
@@ -4653,6 +4770,7 @@ void run_line(char* line) {
 #endif
 void hook_frame() {  // 0x1400d5b5f: once per frame, before it is drawn
 #ifdef MW2SS_TEST
+  walk_frame();
   tell_speed();
 #endif
   p2_put_back();
