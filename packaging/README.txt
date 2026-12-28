@@ -7,13 +7,14 @@ INSTALL
 1. Easiest: run mw2-splitscreen-setup. It finds the game, installs everything and can uninstall it again.
    By hand (zip): copy mw2ss.exe and mw2ss.dll into the game folder (next to iw4sp.exe).
    Steam: right-click the game > Manage > Browse local files.
-2. Start the game with mw2ss.exe instead of the normal launcher.
-   - Windows: the desktop shortcut, or double-click mw2ss.exe (Steam must be running).
-   - Steam Machine / Steam Deck / Linux: get mw2-splitscreen-linux-installer.sh from the releases on GitHub, right-click it in
-     Desktop Mode, make it executable under Properties > Permissions, and run it (or: bash mw2-splitscreen-linux-installer.sh).
-     It finds the game, installs the mod and shows the launch option to set in Steam:
+2. Start the game. The setup asks how you want to do that: Play in Steam, an icon of its own, or both. Run it again to change that.
+   - Play in Steam: the setup puts the mod into the game's launch options (Steam closes for a moment). Launch options of your own stay.
+   - Windows by hand: double-click mw2ss.exe (Steam must be running), or put this into the launch options, with your folder:
+       "D:\...\mw2ss.exe" %command%
+   - Steam Machine / Steam Deck / Linux: get mw2-splitscreen-linux-installer from the releases on GitHub and run it in a terminal in
+     Desktop Mode: bash mw2-splitscreen-linux-installer-VERSION.sh   Everything is inside, nothing is downloaded. By hand the launch option is
        bash -c 'exec "${@/iw4sp.exe/mw2ss.exe}"' -- %command%
-     and in Steam Input use a gamepad layout for each controller. (Not tried yet.)
+     In Steam Input use a gamepad layout for each controller.
    Starting iw4sp.exe directly runs the game without the mod. Other mods in the folder are left alone.
    The question about "optimal settings" is answered with No by itself: your settings stay.
 
@@ -44,6 +45,6 @@ FILES
   mw2ss.dll    the split-screen mod
   mw2ss.cfg    settings, mw2ss.log  what happened (send this when something goes wrong)
 Uninstall: run the setup again and choose Uninstall, or delete these files.
-If you set the launch option in Steam, clear it, too: the game does not start with it any more.
+If you set the launch option in Steam by hand, clear it, too: the game does not start with it any more. The setup does that for you.
 
 Not made by or connected with Activision or Infinity Ward. No game files are included.

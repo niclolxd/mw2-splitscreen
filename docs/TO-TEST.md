@@ -17,6 +17,7 @@ For whoever works on this, person or AI. The aim: find faults before a player do
 
 ## Known open in MW2
 
+- [ ] A render size below that of the screen: in MW3 player 2's picture then began too far to the right in the classic view. Not looked at here
 - [ ] The 19 corrected places in the scripts (`kBoth`): heard or seen in play only for the shouts; the rest (rumble in areas, drones, first rockets, areas that send enemies, bodies vanishing) only loads without errors
 - [ ] Left as they are on purpose, look again: enemies who throw grenades switch to player 1, the sound of the room, call-outs of friends
 - [ ] The Honey Badger's gun and engine seemed too quiet to a player. Measured: nothing lost, both players alike. Compare with the plain game

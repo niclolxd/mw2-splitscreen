@@ -145,7 +145,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // Steam's %command% begins with the game itself
     const bool itself = first && a.size() >= 9 && !_wcsicmp(a.c_str() + a.size() - 9, L"iw4sp.exe");
     first = false;
-    if (!itself) args += L" " + quoted(a);
+    if (!itself && a != L"-splitscreen") args += L" " + quoted(a);  // that one is from the icon on Linux
   }
   const std::wstring exe = game + L"iw4sp.exe", id = game + L"steam_appid.txt";
   if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) {

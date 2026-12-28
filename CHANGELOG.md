@@ -2,6 +2,8 @@
 
 ## Not released yet
 
+- The setup asks how the game shall start with the mod: with Play in Steam (it sets the launch option itself, launch options of your own stay), with an icon of its own, or both; run again it changes that, and uninstalling takes it back.
+  On Linux everything is inside the installer now, nothing is downloaded. Not tried: closing Steam from the setup on Windows, and starting the game from the new icon on Linux
 - Player 1's half (top, bottom, left, right, classic) can be changed in both pause menus as well, not only in the lobby
 - The figure that crouches or lies down no longer covers the D-pad: it stands left of it, above the name of the weapon
 - The radio no longer falls silent for the whole mission after its first line: in Wardriving headquarters and Honey Badger speak again, and he answers when a target is marked by either player
