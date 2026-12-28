@@ -1,6 +1,6 @@
 # Changes
 
-## Not released yet
+## v0.4.0 (2026-12-28)
 
 - **Turning with the stick and the aim assist follow the rules and numbers of the console game**, for both players (`src/aim.h`): slower turning while an enemy is near the crosshair and in the gun's range, the view following
   an enemy who moves past, swinging onto the nearest one when starting to aim, and the turn and the step of player 2's knife (player 1's is the game's own). Measured with simulated controllers.

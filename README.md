@@ -7,6 +7,8 @@ Local 2-player split-screen Special Ops with controllers for the PC version of C
 - SPLIT SCREEN in the game's own Special Ops menu, with a lobby for both players
 - two halves, one above the other, side by side or "Classic" as on the consoles, each player with their own controller (with rumble), gun and HUD
 - button pictures as on the consoles (inside the mod; pictures of your own in `<game>\glyphs\xbox` or `<game>\glyphs\ps3` are used instead when they are there)
+- aim assist for controllers with the rules and numbers of the console version, for both players; it can be switched off
+- all Special Ops missions can be chosen from the start
 - played offline; nothing is sent to other players
 
 A separate project from [mw3-splitscreen](https://github.com/niclolxd/mw3-splitscreen), with the same aim.
