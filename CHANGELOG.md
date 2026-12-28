@@ -1,6 +1,6 @@
 # Changes
 
-## Not released yet
+## v0.4.1 (2026-12-28)
 
 - The crosshair turns green over the other player, for both, as far as the gun reaches. The game itself does that for its own soldiers only. Seen in all three layouts, close up; not tried from far away or through a wall
 
