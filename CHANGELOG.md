@@ -2,6 +2,10 @@
 
 ## Not released yet
 
+- **Turning with the stick and the aim assist follow the rules and numbers of the console game**, for both players (`src/aim.h`): slower turning while an enemy is near the crosshair and in the gun's range, the view following
+  an enemy who moves past, swinging onto the nearest one when starting to aim, and the turn and the step of player 2's knife (player 1's is the game's own). Measured with simulated controllers.
+  Not tried: with a real controller, behind a mounted gun, with a riot shield, two guns at once
+- The D-pad stands in the middle of the arc at the ammo in every layout; it was a little to the left
 - **Split-Screen in player 1's pause menu**: classic, left and right or top and bottom, and who has which side, seen at once. It has a line of its own below Quit; playing alone the menu is unchanged
 - **All Special Ops missions can be chosen from the start.** Bravo, Charlie, Delta and Echo needed 4, 8, 20 and 40 stars; now none. Stars, best times and the saved progress stay as they are.
   Tried by locking the groups on purpose: the same presses that were refused then open all four; an Echo mission was started for two

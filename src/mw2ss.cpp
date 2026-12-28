@@ -302,6 +302,8 @@ void hook_scene(Refdef* r) {  // 0x140094257: the end of 0x1400941b0
 #ifdef MW2SS_TEST
   memcpy(g_viewDir[g_pass & 1], r->axis, 12), memcpy(g_viewPos[g_pass & 1], r->pos, 12);
 #endif
+  extern float g_halfTan[2][2];
+  g_halfTan[g_pass & 1][0] = r->tanX, g_halfTan[g_pass & 1][1] = r->tanY;
   if (!g_split) return render(r);
   const Refdef was = *r;
   const Half half = half_of(g_pass, was.w, was.h);
@@ -309,6 +311,7 @@ void hook_scene(Refdef* r) {  // 0x140094257: the end of 0x1400941b0
   r->x = was.x + half.x, r->y = was.y + half.y, r->w = half.w, r->h = half.h;
   r->tanX = was.tanX * wider * float(r->w) / float(was.w);
   r->tanY = was.tanY * wider * float(r->h) / float(was.h);
+  g_halfTan[g_pass & 1][0] = r->tanX, g_halfTan[g_pass & 1][1] = r->tanY;
   // While somebody looks through a scope the game draws the world only inside the scope's square, in the middle of the whole screen: beside each other each
   // half lost the outer part of its scope. The square is as high as the half there, so wider than it: the half itself.
   int* const box = reinterpret_cast<int*>(r) + 0x11c2;  // x, y, w, h, then whether it counts (0x140099d60)
@@ -653,10 +656,6 @@ struct Pad {
   bool on = false;
   XPad now{};
   WORD prev = 0, held = 0, b = 0, pressed = 0, released = 0;  // held: still down from a menu, ignored until up
-  float rate[2] = {};  // turning speed now, degrees a second: pitch, yaw
-  int lockEnt = -1, lastEnt = -1;
-  float lastAt[2] = {};
-  bool wasAds = false;
   int sens = 5, fov = 65;  // 65 is the game's own view angle
   bool invert = false, assist = true;
 } g_pads[2];
@@ -815,110 +814,24 @@ float stick_curve(float v) {  // 0..1 -> 0..1; graph: +0x40 pairs x, y; +0x140 h
   }
   return at<float>(g + 0x44 + (n - 1) * 8);
 }
-struct AimTarget {
-  int ent;
-  float yaw, pitch;          // from the crosshair, degrees
-  float halfYaw, halfPitch;  // size seen
-  float dist;
-};
-// The enemy nearest the crosshair among those the server part sees from this player's eye (list rebuilt every server frame).
-bool aim_target(int player, const float* eye, const float* ang, AimTarget& best) {
-  if (online_coop() && at<int>(0x140543200) == 2) player = 1;  // a guest at a friend's match: the second list is ours (0x14006b230)
-  const uintptr_t list = 0x1403d1b38 + uintptr_t(player) * 0x210c;  // 0x2c each, number of the entity first
-  int n = at<int>(0x1403d2638 + uintptr_t(player) * 0x210c);
-  n = n < 0 ? 0 : n > 64 ? 64 : n;
-  float bestOff = 1e9f;
-  for (int i = 0; i < n; i++) {
-    const int ent = at<int>(list + uintptr_t(i) * 0x2c);
-    if (ent < 2 || ent >= 0x7fe) continue;
-    const uintptr_t cent = 0x140441070 + uintptr_t(ent) * 0x1a8;
-    if (!(at<uint8_t>(cent + 0x18c) & 1) || at<uint8_t>(cent + 0xe0) != 0xd) continue;  // soldiers only
-    const uintptr_t obj = reinterpret_cast<uintptr_t (*)(uint16_t, int)>(va(0x1401fece0))(at<uint16_t>(cent + 0x15e), 0);
-    auto tag = reinterpret_cast<int (*)(uintptr_t, uintptr_t, uint16_t, float*)>(va(0x14009d800));
-    float chest[3], head[3];
-    if (!obj || !tag(va(cent), obj, at<uint16_t>(0x141157904), chest)) continue;  // "j_spine4"
-    if (!tag(va(cent), obj, at<uint16_t>(0x141157908), head)) memcpy(head, chest, sizeof head);  // "j_head"
-    const float dx = chest[0] - eye[0], dy = chest[1] - eye[1], dz = chest[2] - eye[2], flat = sqrtf(dx * dx + dy * dy);
-    if (flat < 20.f) continue;
-    float tall = head[2] - at<float>(cent + 0x20);
-    tall = tall < 16.f ? 16.f : tall > 70.f ? 70.f : tall;
-    AimTarget t;
-    t.ent = ent;
-    t.yaw = norm180(atan2f(dy, dx) * 57.29578f - ang[1]);
-    t.pitch = norm180(-atan2f(dz, flat) * 57.29578f - ang[0]);
-    t.halfYaw = atan2f(14.f, flat) * 57.29578f;
-    t.halfPitch = atan2f(tall * 0.45f, flat) * 57.29578f;
-    t.dist = sqrtf(flat * flat + dz * dz);
-    const float off = t.yaw * t.yaw + t.pitch * t.pitch;
-    if (off < bestOff) bestOff = off, best = t;
-  }
-  return bestOff < 1e8f;
-}
+#include "aim.h"
+float g_halfTan[2][2] = {};  // of the last picture: half the view angles of each player
 // Turning of one picture in degrees. zoom: 1 from the hip, smaller the further a sight zooms in.
 void pad_look(int player, uintptr_t ps, const float* eye, const float* ang, float zoom, float dt, float& outPitch, float& outYaw) {
   Pad& pad = g_pads[player];
   outPitch = outYaw = 0;
   if (!pad.on || dt <= 0) return;
-  dt = dt > 0.1f ? 0.1f : dt;
-  const float ads = mem<float>(ps, 0x2c0);
-  const bool mounted = mem<uint32_t>(ps, 0xac) & 0x100c00;  // behind a gun, in a vehicle: no aim assist
   float rx, ry, lx, ly;
   stick2(pad.now.rx, pad.now.ry, 0.2f, rx, ry);
   stick2(pad.now.lx, pad.now.ly, 0.2f, lx, ly);
-  const float push = sqrtf(rx * rx + ry * ry);
-  if (push > 0) {
-    const float k = stick_curve(push > 1 ? 1.f : push) / push;
-    rx *= k, ry *= k;
-  }
-  auto mix = [&](uintptr_t hip, uintptr_t aimed) { return dvar_float(hip) + (dvar_float(aimed) - dvar_float(hip)) * ads; };
-  const float speed = zoom * (pad.sens < 5 ? 0.2f * pad.sens : 1.f + 0.25f * (pad.sens - 5));
-  const float slow = mounted ? 1.f : ads;  // turn rates when aiming: no aiming value behind mounted guns
-  const float turn[2] = {dvar_float(0x1403cf078) + (dvar_float(0x1403cf080) - dvar_float(0x1403cf078)) * slow,
-                         dvar_float(0x1403cf088) + (dvar_float(0x1403cf090) - dvar_float(0x1403cf088)) * slow};
-  float want[2] = {(pad.invert ? 1.f : -1.f) * ry * turn[0] * speed, -rx * turn[1] * speed};
-  AimTarget t{};
-  const bool found = pad.assist && !mounted && aim_target(player, eye, ang, t);
-  const uintptr_t def = weapon_def(mem<int>(ps, 0x2b4));
-  // areas around the crosshair, given for a screen of 640 x 480; as wide as with the view from the hip
-  auto close = [&](uintptr_t w, uintptr_t h, float z) {
-    return found && fabsf(t.yaw) < t.halfYaw + atanf(dvar_float(w) / 640.f * 0.849f * z) * 57.29578f &&
-           fabsf(t.pitch) < t.halfPitch + atanf(dvar_float(h) / 480.f * 0.478f * z) * 57.29578f;
-  };
-  const float range = found && def ? (mem<float>(def, 0x42c) + (mem<float>(def, 0x430) - mem<float>(def, 0x42c)) * ads) * dvar_float(0x1403cf050) : 0.f;
-  if (dvar_bool(0x1403cf0b0) && t.dist < range && close(0x1403cf0c0, 0x1403cf0c8, zoom)) {
-    want[0] *= mix(0x1403cf0d0, 0x1403cf0d8);
-    want[1] *= mix(0x1403cf0e0, 0x1403cf0e8);
-  }
-  for (int i = 0; i < 2; i++) {  // speeding up takes a moment, slowing down does not
-    const float step = dvar_float(0x1403cf0a8) * dt;
-    float& r = pad.rate[i];
-    if (!dvar_bool(0x1403cf098) || step <= 0 || fabsf(want[i]) <= fabsf(r)) r = want[i];
-    else r += want[i] > r + step ? step : want[i] < r - step ? -step : want[i] - r;
-  }
-  outPitch = pad.rate[0] * dt;
-  outYaw = pad.rate[1] * dt;
-  // staying on an enemy who moves across, while a stick is used
-  const float place[2] = {t.pitch + ang[0], t.yaw + ang[1]};
-  if (found && dvar_bool(0x1403cf148) && t.ent == pad.lastEnt && t.dist < range && close(0x1403cf168, 0x1403cf170, zoom) &&
-      (push > dvar_float(0x1403cf158) || sqrtf(lx * lx + ly * ly) > dvar_float(0x1403cf158))) {
-    const float dp = norm180(place[0] - pad.lastAt[0]), dy = norm180(place[1] - pad.lastAt[1]), k = dvar_float(0x1403cf160);
-    if (fabsf(dp) < 6.f && fabsf(dy) < 6.f) outPitch += dp * k, outYaw += dy * k;
-  }
-  pad.lastEnt = found ? t.ent : -1;
-  memcpy(pad.lastAt, place, sizeof place);
-  // the pull at the moment of aiming
-  const bool aiming = pad.now.lt > 30;
-  if (!aiming || ads >= 1.f || !found || t.ent != pad.lockEnt) pad.lockEnt = -1;
-  if (found && aiming && !pad.wasAds && dvar_bool(0x1403cf0f0) && def && t.dist < mem<float>(def, 0x428) * dvar_float(0x1403cf058) &&
-      close(0x1403cf108, 0x1403cf110, 1.f))
-    pad.lockEnt = t.ent;
-  pad.wasAds = aiming;
-  if (pad.lockEnt >= 0) {
-    float k = dvar_float(0x1403cf100) * dt;
-    k = k > 1 ? 1 : k;
-    outPitch += t.pitch * k;
-    outYaw += t.yaw * k;
-  }
+  AimView view{eye, {ang[0], ang[1]}, {}, g_halfTan[player][0], g_halfTan[player][1], zoom > 0.01f && zoom < 1 ? zoom : 1.f};  // a wide view does not turn faster
+  aim_axis(ang[0], ang[1], view.axis);
+  // behind a gun or in a vehicle: the weapon of that
+  const int gun = mem<uint32_t>(ps, 0xac) & 0x100c00 ? at<uint16_t>(0x1404411cc + uintptr_t(mem<uint32_t>(ps, 0x16c) & 0x7ff) * 0x1a8) : -1;
+  float turn[2];
+  aim_frame(player, ps, view, pad.assist && view.tanX > 0 && view.tanY > 0, rx, pad.invert ? -ry : ry, lx, pad.now.lt > 30, pad.b & X_R3, gun,
+            pad.sens < 5 ? 0.2f * pad.sens : 1.f + 0.25f * (pad.sens - 5), dt > 0.1f ? 0.1f : dt, turn);
+  outPitch = turn[0], outYaw = turn[1];
 }
 struct Clock {
   LARGE_INTEGER last{};
@@ -1072,6 +985,8 @@ struct P2Input {
   int8_t forward, right, remotePitch, remoteYaw;
   int time = 0;  // of the picture, as in player 1's command of the same picture
   int weapon = 0;  // chosen when the picture was made: the server part must not switch at another moment than the picture
+  float meleeYaw = 0;  // the step of the knife: where to and how far at most
+  uint8_t meleeDist = 0;
   float sway[5] = {};  // g_p2Sway of that picture. The server part comes to it 0.2 s later, when the kick of this very shot has thrown the gun up
 };
 struct P2 {
@@ -1120,6 +1035,7 @@ UserCmd p2_command(uintptr_t ps, const P2Input& k, int time) {
   memcpy(c.gunOrigin, k.sway + 2, sizeof c.gunOrigin);
   c.remotePitch = k.remotePitch;
   c.remoteYaw = k.remoteYaw;
+  c.meleeYaw = k.meleeYaw, c.meleeDist = k.meleeDist;
   return c;
 }
 // One command per picture, with the time player 1's of the same picture gets: the server part runs it later, and until then the
@@ -1127,6 +1043,8 @@ UserCmd p2_command(uintptr_t ps, const P2Input& k, int time) {
 void p2_weapon(uintptr_t ps, uint32_t& buttons);
 void p2_queue(uintptr_t ps, P2Input i) {
   i.time = at<int>(0x1419ada80);
+  if (const AimState& aim = g_aim[1]; aim.chargeDist && (i.buttons & B_MELEE)) i.meleeYaw = aim.chargeYaw, i.meleeDist = aim.chargeDist;  // the game works this out for player 1 only
+  else i.meleeYaw = 0, i.meleeDist = 0;
   memcpy(i.sway, g_p2Sway, sizeof i.sway);
   while (g_p2.n && g_p2.q[g_p2.n - 1].time >= i.time) g_p2.n--;  // the same millisecond, or the clock began anew
   if (g_p2.n && (g_p2.n == kP2Queue || (g_p2.n >= 30 && g_p2.q[g_p2.n - 1].buttons == i.buttons))) g_p2.n--;
@@ -2923,7 +2841,7 @@ void hook_dpad_slot(int lc, float* rect, float x, float y, uint64_t slot, uint64
   const float inch = float(at<int>(0x140548c00)) / 1080;
   const float line = inch / p[0] / (classic() ? 1.f : 1.2f), kArm = 32 * line, kPic = 54 * line;  // one of these lines in units
   // the middle of the cross, from the middle of the bottom edge
-  const float kX = (p[8] / 2 - (classic() ? 108 : 106) * inch) / p[0], kY = -(classic() ? 65 : 55) * inch / p[1];  // inside the arc of the compass
+  const float kX = (p[8] / 2 - (!classic() ? 98 : half_on_screen(g_pass).y ? 165 : 100) * inch) / p[0], kY = -(classic() ? 65 : 55) * inch / p[1];  // inside the arc of the compass
   const int n = int(slot & 3);  // up, down, left, right
   float r[5];
   memcpy(r, rect, sizeof r);
@@ -2959,7 +2877,7 @@ void hook_stance(int lc, const float* rect, uint64_t rgba, uint64_t font, uint64
   if (g_split && g_pads[g_inP2 ? 1 : 0].on) {
     const float* const p = &at<float>(0x1405e0c60);
     const float inch = float(at<int>(0x140548c00)) / 1080, line = inch / p[0] / (classic() ? 1.f : 1.2f);  // as for the d-pad
-    r[0] = (p[8] / 2 - (classic() ? 108 : 106) * inch) / p[0] - 115 * line - fabsf(r[2]) / 2;  // less than nothing: the picture is mirrored
+    r[0] = (p[8] / 2 - (!classic() ? 106 : half_on_screen(g_pass).y ? 173 : 108) * inch) / p[0] - 115 * line - fabsf(r[2]) / 2;  // less than nothing: the picture is mirrored
     r[1] = -(classic() ? 65 : 55) * inch / p[1] - 92 * line - fabsf(r[3]) / 2;
     reinterpret_cast<uint8_t*>(r)[0x10] = 2, reinterpret_cast<uint8_t*>(r)[0x11] = 3;
   }
@@ -4787,6 +4705,30 @@ void run_line(char* line) {
     int p = 0, ms = 0;
     sscanf(line + 5, "%d %d", &p, &ms);
     g_aimPlayer = p, g_aimUntil = GetTickCount() + ms;
+  } else if (!strncmp(line, "!aimlog ", 8)) {  // MS: what the aim assist of both players does
+    g_aimLogTo = GetTickCount() + atoi(line + 8);
+  } else if (!strncmp(line, "!face ", 6)) {  // PLAYER DEG: look at the nearest enemy in sight, DEG beside it
+    int pl = 0;
+    float beside = 0, to[2] = {}, eye[3];
+    sscanf(line + 6, "%d %f", &pl, &beside);
+    pl = pl == 2;
+    const uintptr_t ps = pl ? p2_ps() : va(kP1Ps);
+    if (pl && ps) reinterpret_cast<void (*)(uintptr_t, float*)>(va(0x14015ef40))(ps, eye);
+    else memcpy(eye, g_p1Eye, sizeof eye);
+    static AimTarget list[64];
+    AimView v{eye, {}, {}, 1e6f, 1e6f, 1};
+    float &pitch = pl ? g_p2.pitch : at<float>(0x140533d14), &yaw = pl ? g_p2.yaw : at<float>(0x140533d18);
+    const float ang[2] = {pl ? pitch + mem<float>(ps, 0x60) : pitch + at<float>(0x140535d98), pl ? yaw + mem<float>(ps, 0x64) : yaw + at<float>(0x140535d9c)};
+    const AimTarget* best = nullptr;
+    int n = 0;
+    for (int turn = 0; turn < 2 && !best; turn++) {
+      aim_axis(0, ang[1] + float(turn) * 180, v.axis);
+      n = aim_targets(pl, v, list);
+      for (int i = 0; i < n; i++)
+        if (aim_soldier(list[i].ent) && (!best || list[i].distSq < best->distSq)) best = &list[i];
+    }
+    if (best) aim_angles(eye, best->at, to), pitch += norm180(to[0] - ang[0]), yaw += norm180(to[1] + beside - ang[1]);
+    logf("face %d: listed %d, in sight %d, ent %d pos %.0f %.0f %.0f at %.0f", pl + 1, at<int>(0x1403d2638 + uintptr_t(pl) * 0x210c), n, best ? best->ent : -1, best ? best->at[0] : 0.f, best ? best->at[1] : 0.f, best ? best->at[2] : 0.f, best ? sqrtf(best->distSq) : 0.f);
   } else if (!strcmp(line, "!limits")) {
     tell_limits();
   } else if (!strncmp(line, "!walk ", 6)) {
