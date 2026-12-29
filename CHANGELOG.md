@@ -1,5 +1,9 @@
 # Changes
 
+## v0.4.2 (2026-12-28)
+
+- Starting to aim no longer swings the view onto an enemy, with any gun, for both players: it felt like a jerk. Turning slower near an enemy, following one who moves past and the turn of the knife stay. Not tried in the game yet
+
 ## v0.4.1 (2026-12-28)
 
 - The crosshair turns green over the other player, for both, as far as the gun reaches. The game itself does that for its own soldiers only. Seen in all three layouts, close up; not tried from far away or through a wall
